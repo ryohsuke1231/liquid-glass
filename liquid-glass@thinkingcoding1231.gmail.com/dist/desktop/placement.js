@@ -34,22 +34,39 @@ export function stackAt(anchor, area, sizes) {
     return out;
 }
 
+// The lowest and highest the top left corner may be along one axis.
+function cornerRange(lo, span, size, reach) {
+    if (!reach)
+        return [lo, lo + Math.max(span - size, 0)];
+    const [start, length, px] = reach;
+    return [lo + px - start - length, lo + span - px - start];
+}
+
+function axisReach(reach, axis) {
+    return reach ? [reach.bounds[axis], reach.bounds[axis + 2], reach.px] : null;
+}
+
 /** The top left corner of an item of `size` whose center is at `fraction` of `area`, kept inside it. */
-export function placeAtFraction(fraction, area, size) {
+export function placeAtFraction(fraction, area, size, reach) {
     const [w, h] = size;
     const x = area.x + fraction[0] * area.width - w / 2;
     const y = area.y + fraction[1] * area.height - h / 2;
-    return [
-        Math.round(Math.min(Math.max(x, area.x), area.x + Math.max(area.width - w, 0))),
-        Math.round(Math.min(Math.max(y, area.y), area.y + Math.max(area.height - h, 0))),
-    ];
+    const [x0, x1] = cornerRange(area.x, area.width, w, axisReach(reach, 0));
+    const [y0, y1] = cornerRange(area.y, area.height, h, axisReach(reach, 1));
+    return [Math.round(Math.min(Math.max(x, x0), x1)), Math.round(Math.min(Math.max(y, y0), y1))];
 }
 
-/** The fraction of `area` the center of an item at `pos` of `size` is at. */
-export function fractionOf(pos, area, size) {
-    const fx = (pos[0] + size[0] / 2 - area.x) / Math.max(area.width, 1);
-    const fy = (pos[1] + size[1] / 2 - area.y) / Math.max(area.height, 1);
-    return [Math.min(Math.max(fx, 0), 1), Math.min(Math.max(fy, 0), 1)];
+/** The lowest and highest top edge of an item of height `height` in `area`. */
+export function verticalRange(area, height, reach) {
+    return cornerRange(area.y, area.height, height, axisReach(reach, 1));
+}
+
+/** The fraction of `area` the center of an item at `pos` of `size` is at; beyond 0..1 when it sticks out. */
+export function fractionOf(pos, area, size, reach) {
+    const [x0, x1] = cornerRange(area.x, area.width, size[0], axisReach(reach, 0));
+    const [y0, y1] = cornerRange(area.y, area.height, size[1], axisReach(reach, 1));
+    const x = Math.min(Math.max(pos[0], x0), x1), y = Math.min(Math.max(pos[1], y0), y1);
+    return [(x + size[0] / 2 - area.x) / Math.max(area.width, 1), (y + size[1] / 2 - area.y) / Math.max(area.height, 1)];
 }
 
 /** `rect` with the edges a handle holds moved by (dx, dy), at least `min` px each way. */
@@ -207,7 +224,11 @@ export function stackColumns(items, area) {
         if (shown.length === 0)
             continue;
         const total = shown.reduce((sum, i) => sum + items[i].size[1], 0) + ITEM_GAP * (shown.length - 1);
-        let y = Math.max(Math.min(items[shown[0]].saved.y, area.y + area.height - total), area.y);
+        // An item allowed past the edge keeps its place at the head of its column; the ones below still fit on screen.
+        const head = items[shown[0]];
+        const fitting = area.y + area.height - total;
+        const [lowest, limit] = head.reach ? verticalRange(area, head.size[1], head.reach) : [area.y, fitting];
+        let y = Math.max(Math.min(head.saved.y, shown.length === 1 ? limit : Math.min(limit, fitting)), lowest);
         for (const i of shown) {
             out[i][1] = Math.round(y);
             y += items[i].size[1] + ITEM_GAP;

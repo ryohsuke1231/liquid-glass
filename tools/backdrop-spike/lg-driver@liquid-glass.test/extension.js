@@ -23,7 +23,7 @@
 //              widgets, the glass clock and the launcher, on a photo wallpaper
 //              ($LG_DRV_WALLPAPER); LG_DRV_FEATURES picks parts (comma
 //              separated: morph, topbar, widgets, clock, launcher; default all;
-//              also morphtrace, qssub, clockshot, clockdepth (the clock behind the wallpaper; needs the models), clockkeys (the arrow keys while the clock is edited), media, guides, launcherpointer,
+//              also morphtrace, qssub, clockshot, clockdepth (the clock behind the wallpaper; needs the models), clockkeys (the arrow keys while the clock is edited), clockedge (the clock pushed past the screen's edges), media, guides, launcherpointer,
 //              launchercolor, iconstyle, iconglass, workspaces, fullshot, popupfreeze, redrawclip, prefshover, bannerintro, stalefreeze, dockgrow, dockhover, dockbar, nanrelay, notifstack (LG_DRV_LIGHT as for scale, LG_DRV_STACK notifications); fullshot to prefshover and the last three need LG_DTD_DIR; qsheight, the calendar matched
 //              to Quick Settings' height; qsflicker, the Quick Settings glass rect while adaptive colour samples;
 //              adaptiveoff, adaptive colour turned off and on while each surface is shown);
@@ -3873,6 +3873,29 @@ export default class LgDriver extends Extension {
       keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Escape, Clutter.KeyState.RELEASED);
       await sleep(500);
       log(`clockkeys: frame gone ${layer._edit === null ? 'OK' : 'NG'}; size=${settings.get_int('glass-clock-size')} stretch=${settings.get_double('glass-clock-stretch')} height=${settings.get_double('glass-clock-height')}`);
+    }
+    if (parts.includes('clockedge')) {
+      // The clock pushed past each edge of the screen, with and without the date: where it ends up (1 px of its
+      // shown part stays on screen) and a shot of the screen.
+      const {itemRect} = await this._lgModule('desktop/desktopLayer.js');
+      (await this._lgModule('desktop/clock.js')).GlassClock.prototype._timeText = () => '12:34';
+      settings.set_boolean('enable-glass-clock', true);
+      await sleep(3000);
+      const lg = Extension.lookupByUUID(LG_UUID);
+      const layer = lg.stateObj?._desktopLayer ?? lg._desktopLayer;
+      for (const date of [false, true]) {
+        settings.set_boolean('glass-clock-show-date', date);
+        for (const [name, at] of [['halfleft', [0, 0.5]], ['halftop', [0.5, 0]], ['left', [-3, 0.5]], ['right', [4, 0.5]], ['top', [0.5, -3]], ['bottom', [0.5, 4]], ['corner', [4, 4]]]) {
+          settings.set_string('desktop-item-positions', JSON.stringify({clock: at}));
+          await sleep(1500);
+          const r = itemRect(layer._items.get('clock'));
+          const inside = Math.min(r.x + r.width, m.x + m.width) - Math.max(r.x, m.x);
+          const insideY = Math.min(r.y + r.height, m.y + m.height) - Math.max(r.y, m.y);
+          log(`clockedge: date=${date} ${name} rect=[${[r.x, r.y, r.width, r.height].map(Math.round)}] shown=${inside.toFixed(1)}x${insideY.toFixed(1)} ${inside >= 0.9 && insideY >= 0.9 && (inside < r.width || insideY < r.height || name.startsWith('half')) ? 'OK' : 'NG'}`);
+          await shot(`clockedge-${date ? 'date' : 'plain'}-${name}`, [m.x, m.y, m.width, m.height]);
+        }
+      }
+      settings.set_string('desktop-item-positions', '{}');
     }
     if (parts.includes('clockdepth')) {
       // The clock standing behind what is near in the wallpaper ($LG_DRV_WALLPAPER): before and after the

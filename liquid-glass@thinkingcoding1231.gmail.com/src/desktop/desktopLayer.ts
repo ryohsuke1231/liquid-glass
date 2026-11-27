@@ -15,7 +15,7 @@ import { MENU_ANIMATION, type CursorShape, canCloneSource, resetHoverCursor, set
 import { UIManager } from '../uiManager.js';
 import { type DesktopItem, type ItemEnv, WeatherWidget, EventsWidget, MediaWidget } from './widgets.js';
 import {
-  type Anchor, type Rect, parseAnchors, parsePositions, placeAtFraction, fractionOf, sanitizeAnchor, stackAt,
+  type Anchor, type Rect, parseAnchors, parsePositions, placeAtFraction, fractionOf, type Reach, sanitizeAnchor, stackAt,
   stackColumns, type Guide, snapMove, type HandleSide, type KeyEdit, keyEditRect, placeBeside, resizeRect
 } from './placement.js';
 import { GlassClock } from './clock.js';
@@ -281,7 +281,7 @@ export class DesktopLayer {
     const area = this._workArea();
     const moved = parsePositions(this._settings.get_string('desktop-item-positions'));
     const stacks = new Map<Anchor, DesktopItem[]>();
-    const movedItems: { item: DesktopItem, saved: Rect, size: [number, number], shown: boolean }[] = [];
+    const movedItems: { item: DesktopItem, saved: Rect, size: [number, number], shown: boolean, reach?: Reach }[] = [];
     for (const [id, item] of this._items) {
       // The frame holds the item while it is being dragged.
       if (this._edit?.dragging && this._edit.item === item) continue;
@@ -289,8 +289,9 @@ export class DesktopLayer {
       // A hidden item still counts for which of the others sit in its column.
       if (fraction) {
         const [w, h] = item.size();
-        const [x, y] = placeAtFraction([fraction[0], fraction[1]], area, [w, fraction[2] ?? h]);
-        movedItems.push({ item, saved: { x, y, width: w, height: fraction[2] ?? h }, size: [w, h], shown: item.shown });
+        const reach = this._reach(item);
+        const [x, y] = placeAtFraction([fraction[0], fraction[1]], area, [w, fraction[2] ?? h], reach);
+        movedItems.push({ item, saved: { x, y, width: w, height: fraction[2] ?? h }, size: [w, h], shown: item.shown, reach });
         continue;
       }
       if (!item.shown) continue;
@@ -308,9 +309,14 @@ export class DesktopLayer {
     }
   }
 
+  // The clock may be moved off the screen as far as 1 px of the part that shows.
+  private _reach(item: DesktopItem): Reach | undefined {
+    return item.id === 'clock' ? { bounds: item.bounds(), px: 1 } : undefined;
+  }
+
   private _savePosition(item: DesktopItem, pos: [number, number], size: [number, number]): void {
     const positions = parsePositions(this._settings.get_string('desktop-item-positions'));
-    positions[item.id] = [...fractionOf(pos, this._workArea(), size), size[1]];
+    positions[item.id] = [...fractionOf(pos, this._workArea(), size, this._reach(item)), size[1]];
     this._settings.set_string('desktop-item-positions', JSON.stringify(positions));
   }
 
