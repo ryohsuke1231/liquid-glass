@@ -4,6 +4,7 @@ import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
 
 import type { Logger } from '../logger.js';
+import { skyLookStore } from '../sky/lookStore.js';
 import { uniformDeclarations, setUniformVector, coglContext } from '../shellVersion.js';
 
 export interface ShaderSnippet {
@@ -729,15 +730,23 @@ export class BlurRenderer {
     this._repaint();
   }
 
+  // The radius the owner asked for is kept; the sky's look (a clear glass in rain, a hazier one under cloud) scales the
+  // one that is blurred with.
   setBlurRadius(radius: number): void {
     this._targetRadius = radius;
+    const shown = radius * (skyLookStore.look?.scale.blur_radius ?? 1);
 
     if (this._blurMethod === 0) {
-      this._setGaussianBlurRadius(radius);
+      this._setGaussianBlurRadius(shown);
       return;
     }
 
-    this._setDualKawaseBlurRadius(radius);
+    this._setDualKawaseBlurRadius(shown);
+  }
+
+  /** Blurs again with the radius the owner asked for, after the sky's look changed. */
+  refreshBlurRadius(): void {
+    this.setBlurRadius(this._targetRadius);
   }
 
   /**

@@ -92,3 +92,14 @@ test('without the weather the tint is plain white, and the light angle is the su
   assert.ok(!('tint_r' in lit.set));
   assert.equal(lit.scale.rim_intensity, undefined);
 });
+
+test('rain clears the glass, cloud blurs it more, and each drop shape has its contact angle', () => {
+  const sun = { altitude: 30, azimuth: 180 };
+  const on = { sunlight: false, tint: false, weather: true };
+  assert.ok(look.lookFor(sun, 35, look.conditionsOf('rain'), on).scale.blur_radius < 0.3);
+  assert.ok(look.lookFor(sun, 35, look.conditionsOf('cloudy'), on).scale.blur_radius > 1);
+  assert.equal(look.lookFor(sun, 35, look.conditionsOf('clear'), on).scale.blur_radius, undefined);
+  const angle = shape => look.lookFor(sun, 35, look.conditionsOf('rain'), { ...on, dropShape: shape }).set.drop_contact_deg;
+  assert.ok(angle('bead') > 90 && angle('half') === 90 && angle('shallow') < 90);
+  assert.equal(angle(undefined), angle('bead'));
+});

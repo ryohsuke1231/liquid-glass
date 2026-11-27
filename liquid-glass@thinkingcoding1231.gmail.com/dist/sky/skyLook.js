@@ -57,6 +57,9 @@ export function lightAngle(sun, lat) {
     return (degrees + 360) % 360;
 }
 
+export const DROP_SHAPES = ['bead', 'half', 'shallow'];
+// The contact angle (degrees) of the drop each shape is: over 90 it touches the glass over less than its widest part.
+const CONTACT_ANGLE = { bead: 125, half: 90, shallow: 55 };
 // How the weather changes the surface: factors on the user's own settings, so a
 // glass made brighter or more saturated still is.
 const SURFACE = {
@@ -65,6 +68,8 @@ const SURFACE = {
     rain: { brightness: 0.97, saturation: 0.95, contrast: 1.0 },
     snow: { brightness: 1.08, saturation: 0.6, contrast: 0.92 },
 };
+// How much the weather blurs the backdrop: not much through rain, as the drop is clear water, and more under cloud.
+const BLUR = { clear: 1, cloudy: 1.6, rain: 0.15, snow: 1 };
 
 /** What the glass looks like with the sun at `sun`, under `conditions`, at `lat`. */
 export function lookFor(sun, lat, conditions, options) {
@@ -90,12 +95,17 @@ export function lookFor(sun, lat, conditions, options) {
     }
     if (options.weather) {
         Object.assign(scale, SURFACE[conditions.kind]);
+        const blur = BLUR[conditions.kind];
+        if (blur !== 1)
+            scale.blur_radius = blur;
         set.weather_mode = conditions.kind === 'rain' ? 3 : conditions.kind === 'snow' ? 4 : conditions.kind === 'cloudy' ? 2 : 1;
         set.weather_amount = conditions.kind === 'rain' || conditions.kind === 'snow' ? 0.35 + 0.65 * conditions.intensity : 0;
         // A grey veil for clouds, a milky frost for snow.
         set.weather_haze = conditions.kind === 'cloudy' ? 0.22 * conditions.cloud : conditions.kind === 'snow' ? 0.025 : 0;
-        if (conditions.kind === 'rain')
+        if (conditions.kind === 'rain') {
             scale.tint_strength = 0.6;
+            set.drop_contact_deg = CONTACT_ANGLE[options.dropShape ?? 'bead'];
+        }
     }
     return { set, scale };
 }

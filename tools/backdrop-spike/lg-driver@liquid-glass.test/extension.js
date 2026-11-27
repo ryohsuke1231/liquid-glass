@@ -3962,6 +3962,9 @@ export default class LgDriver extends Extension {
       SkyGlass.prototype._now = () => time;
       await sleep(4000);
       settings.set_boolean('sky-glass-enabled', true);
+      // $LG_DRV_DROP is the raindrop shape, $LG_DRV_INWARD=1 turns the lens inward.
+      if (GLib.getenv('LG_DRV_DROP')) settings.set_string('sky-glass-drop-shape', GLib.getenv('LG_DRV_DROP'));
+      if (GLib.getenv('LG_DRV_INWARD')) settings.set_boolean('glass-lens-inward', true);
       for (const kind of (GLib.getenv('LG_DRV_SKY_KINDS') ?? 'clear,cloudy,rain,snow').split(',')) {
         settings.set_string('sky-glass-weather-source', kind);
         log(`skytext: begin ${kind}`);

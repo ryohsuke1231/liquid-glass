@@ -93,6 +93,7 @@ export class GlassRenderer {
     this.material.initialize();
     this._unsubscribeLook = skyLookStore.subscribe(() => {
       this.uniforms.refreshLook();
+      this.blur.refreshBlurRadius();
       this._repaint();
     });
     // Unset, the threshold would read as 0 and hide the whole glass.

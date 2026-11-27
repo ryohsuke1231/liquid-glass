@@ -47,6 +47,9 @@ uniform float light_angle_deg;
 uniform float lens_flip;
 // The weather's surface: 2 cloudy, 3 rain, 4 snow; 0 and 1 leave the glass as it is.
 uniform float weather_mode;
+// The contact angle (degrees) of the water drop the glass is under rain: past 90 it is a bead, narrower where it touches
+// than at its widest. Unset (0) is the default bead.
+uniform float drop_contact_deg;
 // How much rain falls or frost grows, 0 to 1.
 uniform float weather_amount;
 // A veil over the backdrop: grey under clouds, white with snow.
@@ -857,14 +860,15 @@ vec3 applySCB(vec3 color, float b, float c, float s) {
 }
 
 
-// Weather. Under rain the glass is itself a drop of water: a spherical cap
-// as wide as the glass, whose surface refracts the view ray (n = 1.33) on to
-// the backdrop, so the edge shows a turned-over picture of what is behind it.
-// Frost is a crystal pattern that grows in from the edge.
+// Weather. Under rain the glass is itself a drop of water, part of a sphere: it touches the glass over a face
+// that is smaller than its widest part (a bead) or as wide as it (a cap), swells outwards to that widest part,
+// and curves over on top. The view ray is refracted at the water's surface (n = 1.33) and goes on through the drop
+// to the backdrop, so the edge shows a turned-over picture of what is behind it.
+// Frost is a pattern of needles, cracks and haze that grows in patches.
 
-#define DROP_SIN_CONTACT 0.9
 #define WATER_ETA 0.7519
-#define DROP_FOCUS 0.7
+// How far behind the drop's base the picture is taken from, in sphere radii.
+#define DROP_BACK 1.5
 
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -1170,31 +1174,28 @@ void main() {
 #endif
     if (lens_flip > 0.5) gradH = -gradH;
 
-    // The glass as a drop: a spherical cap rising from the edge. The cap is no deeper than the corner radius (the
-    // corner's shape reaches further than that, but its creases start only past the radius),
-    // because the distance field has creases (the diagonals from the corners, the ridge down the middle) beyond
-    // it, where its direction jumps and a refraction that followed it would draw a line. Where the cap
-    // reaches its top the slope is 0, so it meets the flat glass smoothly.
+    // The glass as a drop. How deep the drop goes from the edge is no more than the corner radius: beyond it the
+    // distance field has creases (the diagonals from the corners, the ridge down the middle), where its direction
+    // jumps and a refraction that followed it would draw a line. At the drop's top the surface is level, so it
+    // meets the flat glass smoothly.
     vec2 lensGrad = gradH;
-    float dropEdge = 0.0;
     float dropReach = 1.0;
+    vec2 dropInward = vec2(0.0);
+    float dropRho = 0.0;
     if (weather_mode > 2.5 && weather_mode < 3.5) {
 #ifdef LG_SHAPE_TEXTURE
         // Digits have their own lens, softened so that it turns smoothly where strokes meet (the middle of a
         // stroke is a crease of the distance field); water simply bends more.
         dropReach = max(shape_band, 1.0);
         gradH *= 2.2;
-        dropEdge = 0.0;
 #else
         dropReach = max(min(min(box_size.x, box_size.y), corner_radius * 0.9), 1.0);
         vec2 sdStep = vec2(1.0, 0.0);
         vec2 sdGrad = 0.5 * vec2(sdGlass(local_pos + sdStep.xy, box_size, corner) - sdGlass(local_pos - sdStep.xy, box_size, corner),
                                  sdGlass(local_pos + sdStep.yx, box_size, corner) - sdGlass(local_pos - sdStep.yx, box_size, corner));
-        float dropDepth = clamp(-d, 0.0, dropReach);
-        float sphereR = dropReach / DROP_SIN_CONTACT;
-        float rise = dropReach - dropDepth;
-        gradH = -normalize(sdGrad + vec2(1.0e-5)) * (rise / sqrt(max(sphereR * sphereR - rise * rise, 1.0e-3)));
-        dropEdge = 1.0 - dropDepth / dropReach;
+        dropInward = -normalize(sdGrad + vec2(1.0e-5));
+        // The distance from the drop's middle, along the way in: 0 at the top, the reach at the edge.
+        dropRho = dropReach - clamp(-d, 0.0, dropReach);
 #endif
     }
 
@@ -1228,24 +1229,36 @@ void main() {
     // Rain and frost. Under rain the edge's picture comes from the drop's own refraction; under frost
     // the crystals scatter it.
     float dropCover = 0.0;
-    float dropRim = 0.0;
-    vec3 dropNormal = vec3(0.0, 0.0, 1.0);
     float frostCover = 0.0;
     float frostVein = 0.0;
     float iceLight = 0.0;
     if (weather_mode > 2.5) {
         if (weather_mode < 3.5) {
-            float focusW = dropReach;
+#ifdef LG_SHAPE_TEXTURE
             vec3 bent = refract(vec3(0.0, 0.0, -1.0), normal, WATER_ETA);
-            float riseR = focusW / DROP_SIN_CONTACT;
-            float inner = focusW * (1.0 - dropEdge);
-            float height = sqrt(max(riseR * riseR - (focusW - inner) * (focusW - inner), 0.0)) -
-                           sqrt(max(riseR * riseR - focusW * focusW, 0.0));
-            dispPx = bent.xy / max(-bent.z, 0.15) * (focusW * DROP_FOCUS + height);
-            // The picture is taken from inside the glass, which is as wide as the cap.
-            dispPx *= min(1.0, 1.6 * focusW / max(length(dispPx), 1.0e-3));
-            dropNormal = normal;
-            dropRim = dropEdge;
+            dispPx = bent.xy / max(-bent.z, 0.15) * (dropReach * 0.7);
+            dispPx *= min(1.0, 1.6 * dropReach / max(length(dispPx), 1.0e-3));
+#else
+            float contact = radians(drop_contact_deg > 1.0 ? drop_contact_deg : 125.0);
+            float sinContact = sin(contact);
+            // The widest part of the drop is as wide as the glass is deep at the reach: a cap's base when the
+            // drop is shallow, the middle of a bead.
+            float sphereR = contact < 1.5708 ? dropReach / max(sinContact, 0.2) : dropReach;
+            float rho = min(dropRho, dropReach * 0.999);
+            float sphereZ = sqrt(max(sphereR * sphereR - rho * rho, 1.0e-4));
+            float surfaceZ = max(-sphereR * cos(contact) + sphereZ, 0.0);
+            vec2 outward = -dropInward;
+            vec3 dropN = normalize(vec3(outward * rho, sphereZ));
+            if (lens_flip > 0.5) dropN.xy = -dropN.xy;
+            vec3 bent = refract(vec3(0.0, 0.0, -1.0), dropN, WATER_ETA);
+            vec2 lateral = bent.xy / max(-bent.z, 0.12) * (surfaceZ + DROP_BACK * sphereR);
+            // The ray lands on the glass behind the drop. Past the face the drop touches the glass by it would
+            // have met the drop's lower side, so it stops at the face's edge.
+            float faceR = contact < 1.5708 ? dropReach : sphereR * sinContact;
+            vec2 landing = outward * rho + lateral;
+            landing *= min(1.0, faceR / max(length(landing), 1.0e-3));
+            dispPx = landing - outward * rho;
+#endif
             dropCover = insideMask;
         } else {
             vec2 sun2 = vec2(cos(lightAngleRad), -sin(lightAngleRad));

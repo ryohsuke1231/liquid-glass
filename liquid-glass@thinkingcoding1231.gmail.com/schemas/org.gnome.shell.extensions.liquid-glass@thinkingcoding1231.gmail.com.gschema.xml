@@ -1159,6 +1159,16 @@
       <summary>Where the weather comes from</summary>
       <description>"auto" asks Open-Meteo.com for the weather at the place; the others show that weather always, and send nothing.</description>
     </key>
+    <key name="sky-glass-drop-shape" type="s">
+      <choices>
+        <choice value="bead"/>
+        <choice value="half"/>
+        <choice value="shallow"/>
+      </choices>
+      <default>"bead"</default>
+      <summary>Shape of the water drop the glass is under rain</summary>
+      <description>"bead" touches the glass over less than its widest part, "half" is half a sphere and "shallow" a flat cap. The lens direction setting turns any of them inside out.</description>
+    </key>
     <key name="glass-lens-inward" type="b">
       <default>false</default>
       <summary>Turn the lens inward</summary>

@@ -646,6 +646,11 @@ function addSky(page, controls) {
     { title: 'Always rain', patch: { 'sky-glass-weather-source': 'rain' } },
     { title: 'Always snow', patch: { 'sky-glass-weather-source': 'snow' } },
   ], '', false));
+  details.add(controls.choice(group, 'Raindrop shape', [
+    { title: 'Bead', patch: { 'sky-glass-drop-shape': 'bead' } },
+    { title: 'Half sphere', patch: { 'sky-glass-drop-shape': 'half' } },
+    { title: 'Flat cap', patch: { 'sky-glass-drop-shape': 'shallow' } },
+  ], 'Under rain the glass is a drop of water; the Lens setting on the Rendering page turns it inside out', false));
   for (const row of weatherPlaceRows(group, controls)) details.add(row);
   controls.watch(['sky-glass-enabled'], () => { details.enabled = enabled.active; });
 }
