@@ -1170,33 +1170,28 @@ void main() {
 #endif
     if (lens_flip > 0.5) gradH = -gradH;
 
-    // The glass as a drop: how steeply a cap as wide as the glass rises at each depth, inwards from the edge.
+    // The glass as a drop: a spherical cap rising from the edge. The cap is no deeper than the corner radius,
+    // because the distance field has creases (the diagonals from the corners, the ridge down the middle) beyond
+    // it, where its direction jumps and a refraction that followed it would draw a line. Where the cap
+    // reaches its top the slope is 0, so it meets the flat glass smoothly.
     float dropEdge = 0.0;
+    float dropReach = 1.0;
     if (weather_mode > 2.5 && weather_mode < 3.5) {
 #ifdef LG_SHAPE_TEXTURE
-        float dropW = max(shape_band, 1.0);
+        dropReach = max(shape_band, 1.0);
 #define DROP_SD(q) shapeTextureSD(q)
 #else
-        float dropW = max(min(box_size.x, box_size.y), 1.0);
+        dropReach = max(min(min(box_size.x, box_size.y), corner.x * 0.8), 1.0);
 #define DROP_SD(q) sdGlass(q, box_size, corner)
 #endif
-        // The way in from the edge, averaged over a ring round the pixel. The distance field has creases (the
-        // diagonals from the corners, the ridge down the middle) where its direction jumps; a refraction that
-        // followed the jump would draw a line there. The average turns smoothly across them.
-        float ring = clamp(0.25 * dropW, 3.0, 28.0);
-        vec2 inward = vec2(0.0);
-        for (int k = 0; k < 8; k++) {
-            float ringAngle = 0.785398 * float(k);
-            vec2 q = local_pos + ring * vec2(cos(ringAngle), sin(ringAngle));
-            float d0 = DROP_SD(q);
-            inward -= vec2(DROP_SD(q + vec2(1.0, 0.0)) - d0, DROP_SD(q + vec2(0.0, 1.0)) - d0);
-        }
-        inward /= 8.0;
-        float dropDepth = clamp(-d, 0.0, dropW);
-        float sphereR = dropW / DROP_SIN_CONTACT;
-        float rise = dropW - dropDepth;
-        gradH = inward * (rise / sqrt(max(sphereR * sphereR - rise * rise, 1.0e-3)));
-        dropEdge = 1.0 - dropDepth / dropW;
+        vec2 sdStep = vec2(1.0, 0.0);
+        vec2 sdGrad = 0.5 * vec2(DROP_SD(local_pos + sdStep.xy) - DROP_SD(local_pos - sdStep.xy),
+                                 DROP_SD(local_pos + sdStep.yx) - DROP_SD(local_pos - sdStep.yx));
+        float dropDepth = clamp(-d, 0.0, dropReach);
+        float sphereR = dropReach / DROP_SIN_CONTACT;
+        float rise = dropReach - dropDepth;
+        gradH = -normalize(sdGrad + vec2(1.0e-5)) * (rise / sqrt(max(sphereR * sphereR - rise * rise, 1.0e-3)));
+        dropEdge = 1.0 - dropDepth / dropReach;
     }
 
     vec3 normal = getNormal(gradH);
@@ -1234,11 +1229,7 @@ void main() {
     float iceLight = 0.0;
     if (weather_mode > 2.5) {
         if (weather_mode < 3.5) {
-#ifdef LG_SHAPE_TEXTURE
-            float focusW = max(shape_band, 1.0);
-#else
-            float focusW = max(min(box_size.x, box_size.y), 1.0);
-#endif
+            float focusW = dropReach;
             vec3 bent = refract(vec3(0.0, 0.0, -1.0), normal, WATER_ETA);
             float riseR = focusW / DROP_SIN_CONTACT;
             float inner = focusW * (1.0 - dropEdge);
@@ -1327,7 +1318,7 @@ void main() {
     baseColor = applyHaze(baseColor);
     if (weather_mode > 3.5) {
         vec3 ice = vec3(0.90, 0.95, 1.0);
-        baseColor = mix(baseColor, ice, frostCover * 0.12);
+        baseColor = mix(baseColor, ice, frostCover * 0.07);
         baseColor += ice * frostVein * 0.4;
     }
     baseColor *= 1.0 - dropCover * 0.35 * pow(dropRim, 3.0);
@@ -1381,8 +1372,8 @@ void main() {
         float glint = pow(max(dot(reflect(-sunDir, dropNormal), vec3(0.0, 0.0, 1.0)), 0.0), 40.0);
         vec2 outward = normalize(dropNormal.xy + vec2(1.0e-4));
         float glow = pow(max(dot(outward, -normalize(sunDir.xy + vec2(1.0e-4))), 0.0), 3.0) *
-            smoothstep(0.45, 0.95, dropRim) * 0.28;
-        dropLight = (glint * 0.9 + glow) * dropCover;
+            smoothstep(0.55, 0.98, dropRim) * 0.07;
+        dropLight = (glint * 0.35 + glow) * dropCover;
     }
     float addedLight = (specularLight + finalRimLight + idleRim + sheenLight) * surface_light_enabled + dropLight + iceLight;
 

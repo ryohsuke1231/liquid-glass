@@ -99,19 +99,25 @@ export function lookFor(sun: SunPosition, lat: number, conditions: Conditions, o
     set.light_angle_deg = lightAngle(sun, lat);
   }
   if (options.tint) {
-    const [r, g, b] = tintSky(sun.altitude, conditions.cloud);
-    set.tint_r = r;
-    set.tint_g = g;
-    set.tint_b = b;
-    // The tint is the sky's: the user's own strength does not apply.
-    set.tint_strength = 0.3;
+    if (options.weather) {
+      const [r, g, b] = tintSky(sun.altitude, conditions.cloud);
+      set.tint_r = r;
+      set.tint_g = g;
+      set.tint_b = b;
+      // The tint is the sky's: the user's own strength does not apply. Snow's is lighter, as it is whitened already.
+      set.tint_strength = conditions.kind === 'snow' ? 0.2 : 0.3;
+    } else {
+      // Without the weather the glass takes a plain white tint.
+      set.tint_r = set.tint_g = set.tint_b = 1;
+      set.tint_strength = 0.1;
+    }
   }
   if (options.weather) {
     Object.assign(scale, SURFACE[conditions.kind]);
     set.weather_mode = conditions.kind === 'rain' ? 3 : conditions.kind === 'snow' ? 4 : conditions.kind === 'cloudy' ? 2 : 1;
     set.weather_amount = conditions.kind === 'rain' || conditions.kind === 'snow' ? 0.35 + 0.65 * conditions.intensity : 0;
     // A grey veil for clouds, a milky frost for snow.
-    set.weather_haze = conditions.kind === 'cloudy' ? 0.22 * conditions.cloud : conditions.kind === 'snow' ? 0.04 : 0;
+    set.weather_haze = conditions.kind === 'cloudy' ? 0.22 * conditions.cloud : conditions.kind === 'snow' ? 0.025 : 0;
     if (conditions.kind === 'rain') scale.tint_strength = 0.6;
   }
   return { set, scale };

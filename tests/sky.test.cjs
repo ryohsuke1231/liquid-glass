@@ -79,3 +79,16 @@ test('the look follows the options', () => {
   assert.equal(clear.set.weather_amount, 0);
   assert.ok(clear.scale.saturation > 1);
 });
+
+test('without the weather the tint is plain white, and the light angle is the sun\'s only while sunlight is on', () => {
+  const sun = { altitude: 30, azimuth: 180 };
+  const rain = look.conditionsOf('rain');
+  const plain = look.lookFor(sun, 35, rain, { sunlight: false, tint: true, weather: false });
+  assert.deepEqual([plain.set.tint_r, plain.set.tint_g, plain.set.tint_b, plain.set.tint_strength], [1, 1, 1, 0.1]);
+  assert.ok(!('light_angle_deg' in plain.set));
+  assert.ok(!('weather_mode' in plain.set));
+  const lit = look.lookFor(sun, 35, rain, { sunlight: true, tint: false, weather: true });
+  assert.ok('light_angle_deg' in lit.set);
+  assert.ok(!('tint_r' in lit.set));
+  assert.equal(lit.scale.rim_intensity, undefined);
+});
