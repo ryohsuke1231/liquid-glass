@@ -1170,31 +1170,37 @@ void main() {
 #endif
     if (lens_flip > 0.5) gradH = -gradH;
 
-    // The glass as a drop: a spherical cap rising from the edge. The cap is no deeper than the corner radius,
+    // The glass as a drop: a spherical cap rising from the edge. The cap is no deeper than the corner radius (the
+    // corner's shape reaches further than that, but its creases start only past the radius),
     // because the distance field has creases (the diagonals from the corners, the ridge down the middle) beyond
     // it, where its direction jumps and a refraction that followed it would draw a line. Where the cap
     // reaches its top the slope is 0, so it meets the flat glass smoothly.
+    vec2 lensGrad = gradH;
     float dropEdge = 0.0;
     float dropReach = 1.0;
     if (weather_mode > 2.5 && weather_mode < 3.5) {
 #ifdef LG_SHAPE_TEXTURE
+        // Digits have their own lens, softened so that it turns smoothly where strokes meet (the middle of a
+        // stroke is a crease of the distance field); water simply bends more.
         dropReach = max(shape_band, 1.0);
-#define DROP_SD(q) shapeTextureSD(q)
+        gradH *= 2.2;
+        dropEdge = 0.0;
 #else
-        dropReach = max(min(min(box_size.x, box_size.y), corner.x * 0.8), 1.0);
-#define DROP_SD(q) sdGlass(q, box_size, corner)
-#endif
+        dropReach = max(min(min(box_size.x, box_size.y), corner_radius * 0.9), 1.0);
         vec2 sdStep = vec2(1.0, 0.0);
-        vec2 sdGrad = 0.5 * vec2(DROP_SD(local_pos + sdStep.xy) - DROP_SD(local_pos - sdStep.xy),
-                                 DROP_SD(local_pos + sdStep.yx) - DROP_SD(local_pos - sdStep.yx));
+        vec2 sdGrad = 0.5 * vec2(sdGlass(local_pos + sdStep.xy, box_size, corner) - sdGlass(local_pos - sdStep.xy, box_size, corner),
+                                 sdGlass(local_pos + sdStep.yx, box_size, corner) - sdGlass(local_pos - sdStep.yx, box_size, corner));
         float dropDepth = clamp(-d, 0.0, dropReach);
         float sphereR = dropReach / DROP_SIN_CONTACT;
         float rise = dropReach - dropDepth;
         gradH = -normalize(sdGrad + vec2(1.0e-5)) * (rise / sqrt(max(sphereR * sphereR - rise * rise, 1.0e-3)));
         dropEdge = 1.0 - dropDepth / dropReach;
+#endif
     }
 
     vec3 normal = getNormal(gradH);
+    // The rim and the highlights keep the lens's own surface, as on any other glass; the drop's is only for the refraction.
+    vec3 lightNormal = getNormal(lensGrad);
 
     vec2 disp = getDisplacement(d, normal, resolution);
 
@@ -1321,7 +1327,6 @@ void main() {
         baseColor = mix(baseColor, ice, frostCover * 0.07);
         baseColor += ice * frostVein * 0.4;
     }
-    baseColor *= 1.0 - dropCover * 0.35 * pow(dropRim, 3.0);
 
     // Inner shadow: darkest at the edge, gone ao_radius px inward. It is
     // applied below, once the rim light is known.
@@ -1329,7 +1334,7 @@ void main() {
 
     vec3 lightDir = normalize(vec3(cos(lightAngleRad), sin(lightAngleRad), 0.38));
     vec3 viewDir = vec3(0.0, 0.0, 1.0);
-    vec3 reflectDir = reflect(-lightDir, normal);
+    vec3 reflectDir = reflect(-lightDir, lightNormal);
     float response = 1.0;
 
     // The rim band. The width is kept above 0 for smoothstep(), and the step()
@@ -1337,9 +1342,9 @@ void main() {
     float safeRimWidth = max(rim_width, 0.001);
     float edgeBand = (1.0 - smoothstep(0.0, safeRimWidth, abs(d))) * step(0.0005, rim_width);
 
-    float rimDot = 1.0 - max(dot(normal, viewDir), 0.0);
+    float rimDot = 1.0 - max(dot(lightNormal, viewDir), 0.0);
     float rimFresnel = pow(max(rimDot, 0.0), max(rim_power, 0.001));
-    float lightMask = pow(abs(dot(normal, lightDir)), max(rim_directional_power, 1.0));
+    float lightMask = pow(abs(dot(lightNormal, lightDir)), max(rim_directional_power, 1.0));
 
     // The inner shadow falls where the rim light does not, as on macOS. With
     // the surface light off it runs all the way round.
@@ -1358,23 +1363,25 @@ void main() {
 
     float idleRim = edgeBand * 0.008;
 
-    float sheenFacing = max(dot(normal, lightDir), 0.0);
+    float sheenFacing = max(dot(lightNormal, lightDir), 0.0);
     float surfaceSheen = pow(sheenFacing, 1.65);
     surfaceSheen *= mix(1.0, 0.55, edgeBand);
     float sheenLight = surfaceSheen * sheen_intensity;
 
     float alpha = insideMask;
 
-    // Light caught by a drop: a glint on the side facing the sun and a glow where the water gathers it, opposite.
+    // A single soft reflection on the side the light comes from, not a line along the edge: a ridge's highlight
+    // would run the whole length of a straight edge.
     float dropLight = 0.0;
+#ifndef LG_SHAPE_TEXTURE
     if (dropCover > 0.0) {
-        vec3 sunDir = normalize(vec3(cos(lightAngleRad), -sin(lightAngleRad), 0.7));
-        float glint = pow(max(dot(reflect(-sunDir, dropNormal), vec3(0.0, 0.0, 1.0)), 0.0), 40.0);
-        vec2 outward = normalize(dropNormal.xy + vec2(1.0e-4));
-        float glow = pow(max(dot(outward, -normalize(sunDir.xy + vec2(1.0e-4))), 0.0), 3.0) *
-            smoothstep(0.55, 0.98, dropRim) * 0.07;
-        dropLight = (glint * 0.35 + glow) * dropCover;
+        vec2 towardLight = vec2(cos(lightAngleRad), -sin(lightAngleRad));
+        vec2 spotAt = towardLight * box_size * 0.8;
+        float spotR = max(min(box_size.x, box_size.y) * 0.35, 4.0);
+        vec2 off = local_pos - spotAt;
+        dropLight = exp(-dot(off, off) / (spotR * spotR)) * 0.14 * dropCover;
     }
+#endif
     float addedLight = (specularLight + finalRimLight + idleRim + sheenLight) * surface_light_enabled + dropLight + iceLight;
 
     // Screen blend, which cannot blow out a white background the way adding
