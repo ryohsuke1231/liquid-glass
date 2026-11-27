@@ -1128,6 +1128,42 @@
       <summary>Preferred text color</summary>
       <description>"light" or "dark" decides when both are equally readable; "auto" favours neither.</description>
     </key>
+    <key name="sky-glass-enabled" type="b">
+      <default>false</default>
+      <summary>Make the glass follow the sky outside</summary>
+      <description>The rim light comes from the sun, the tint is the sky's colour and the surface shows the weather. The sun and the sky's colour are worked out on this computer from the place and the time. With the weather source on "auto", the place's coordinates are sent to Open-Meteo.com for the current weather.</description>
+    </key>
+    <key name="sky-glass-sunlight" type="b">
+      <default>true</default>
+      <summary>Light the glass's rim from the sun</summary>
+    </key>
+    <key name="sky-glass-tint" type="b">
+      <default>true</default>
+      <summary>Tint the glass with the colour of the sky</summary>
+      <description>Replaces the tint of every glass while sky glass is on.</description>
+    </key>
+    <key name="sky-glass-weather" type="b">
+      <default>true</default>
+      <summary>Show the weather on the glass</summary>
+      <description>Clear: brighter and more vivid. Cloudy: grey. Rain: clear glass with raindrops. Snow: frosted, with ice crystals.</description>
+    </key>
+    <key name="sky-glass-weather-source" type="s">
+      <choices>
+        <choice value="auto"/>
+        <choice value="clear"/>
+        <choice value="cloudy"/>
+        <choice value="rain"/>
+        <choice value="snow"/>
+      </choices>
+      <default>"auto"</default>
+      <summary>Where the weather comes from</summary>
+      <description>"auto" asks Open-Meteo.com for the weather at the place; the others show that weather always, and send nothing.</description>
+    </key>
+    <key name="glass-lens-inward" type="b">
+      <default>false</default>
+      <summary>Turn the lens inward</summary>
+      <description>The glass dips at its edge instead of bulging, so it bends the backdrop outwards.</description>
+    </key>
     <key name="enable-glass-clock" type="b">
       <default>true</default>
       <summary>Show a clock with glass digits on the desktop</summary>

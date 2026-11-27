@@ -1,0 +1,161 @@
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Soup from 'gi://Soup?version=3.0';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import { sunPosition } from './sun.js';
+import { skyLookStore } from './lookStore.js';
+import { WEATHER_KINDS, conditionsFromWmo, conditionsOf, lightAngle, lookFor } from './skyLook.js';
+// The sun moves and the look follows once a minute; the weather is asked for every half hour.
+const UPDATE_S = 60;
+const WEATHER_REFRESH_S = 30 * 60;
+const CONTACT = 'https://github.com/ryohsuke1231/liquid-glass';
+const USER_AGENT = `Liquid Glass GNOME Shell extension (${CONTACT})`;
+const KEYS = ['sky-glass-enabled', 'sky-glass-sunlight', 'sky-glass-tint', 'sky-glass-weather', 'sky-glass-weather-source'];
+
+/**
+ * Makes the glass of the whole shell follow the sky outside: the rim light
+ * comes from the sun, the tint is the sky's colour, and the surface shows
+ * the weather. The sun and the sky's colour are worked out here from the
+ * place and the time; only the weather is asked of Open-Meteo, and only
+ * while "sky glass" is on and its weather source is automatic.
+ */
+export class SkyGlass {
+    _settings;
+    _logger;
+    _settingsIds = [];
+    _timerId = 0;
+    _weatherTimerId = 0;
+    _session = null;
+    _cancellable = null;
+    // The last weather asked of Open-Meteo, for the place it was asked for.
+    _fetched = null;
+
+    constructor(settings, logger) {
+        this._settings = settings;
+        this._logger = logger;
+    }
+
+    setup() {
+        for (const key of [...KEYS, 'weather-place'])
+            this._settingsIds.push(this._settings.connect(`changed::${key}`, () => this._restart()));
+        this._restart();
+    }
+
+    cleanup() {
+        this._stop();
+        for (const id of this._settingsIds)
+            this._settings.disconnect(id);
+        this._settingsIds = [];
+        skyLookStore.set(null);
+    }
+
+    // The time the look is worked out for.
+    _now() {
+        return Date.now();
+    }
+
+    _stop() {
+        if (this._timerId)
+            GLib.Source.remove(this._timerId);
+        if (this._weatherTimerId)
+            GLib.Source.remove(this._weatherTimerId);
+        this._timerId = this._weatherTimerId = 0;
+        this._cancellable?.cancel();
+        this._cancellable = null;
+        this._session?.abort();
+        this._session = null;
+    }
+
+    _restart() {
+        this._stop();
+        if (!this._settings.get_boolean('sky-glass-enabled')) {
+            skyLookStore.set(null);
+            return;
+        }
+        this._update();
+        this._timerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, UPDATE_S, () => {
+            this._update();
+            return GLib.SOURCE_CONTINUE;
+        });
+        if (this._wantsLiveWeather())
+            this._startWeather();
+    }
+
+    _wantsLiveWeather() {
+        return this._settings.get_boolean('sky-glass-weather') && this._settings.get_string('sky-glass-weather-source') === 'auto';
+    }
+
+    // The place chosen for the weather widget, or else the one GNOME Weather has; null with neither.
+    _place() {
+        const [name, lat, lon] = this._settings.get_value('weather-place').deepUnpack();
+        if (name)
+            return { lat, lon };
+        const client = Main.panel.statusArea.dateMenu._weatherItem._weatherClient;
+        if (!client.available || !client.hasLocation)
+            return null;
+        const [lat2, lon2] = client.info.get_location().get_coords();
+        return Number.isFinite(lat2) && Number.isFinite(lon2) ? { lat: lat2, lon: lon2 } : null;
+    }
+
+    _conditions(place) {
+        const source = this._settings.get_string('sky-glass-weather-source');
+        if (WEATHER_KINDS.includes(source))
+            return conditionsOf(source);
+        const key = place ? `${place.lat},${place.lon}` : '';
+        return this._fetched && this._fetched.place === key ? this._fetched.conditions : conditionsOf('clear');
+    }
+
+    _update() {
+        const place = this._place();
+        const s = this._settings;
+        const sunlight = s.get_boolean('sky-glass-sunlight') && !!place;
+        const tint = s.get_boolean('sky-glass-tint') && !!place;
+        const weather = s.get_boolean('sky-glass-weather');
+        const conditions = this._conditions(place);
+        // Without a place there is no sun; the weather can still be shown.
+        const sun = place ? sunPosition(this._now(), place.lat, place.lon) : { altitude: 45, azimuth: 180 };
+        skyLookStore.set(lookFor(sun, place?.lat ?? 0, conditions, { sunlight, tint, weather }));
+        if (this._logger.enabled) {
+            this._logger.log(`[Liquid Glass] Sky: sun ${sun.altitude.toFixed(1)} deg up at ${sun.azimuth.toFixed(0)} deg, ` +
+                `light from ${lightAngle(sun, place?.lat ?? 0).toFixed(0)} deg, ${conditions.kind}, cloud ${conditions.cloud.toFixed(2)}`);
+        }
+    }
+
+    _startWeather() {
+        this._session = new Soup.Session({ user_agent: USER_AGENT, timeout: 20 });
+        this._cancellable = new Gio.Cancellable();
+        this._fetchWeather();
+        this._weatherTimerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, WEATHER_REFRESH_S, () => {
+            this._fetchWeather();
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    _fetchWeather() {
+        const place = this._place();
+        const session = this._session;
+        const cancellable = this._cancellable;
+        if (!place || !session || !cancellable)
+            return;
+        const message = Soup.Message.new('GET', 'https://api.open-meteo.com/v1/forecast' +
+            `?latitude=${place.lat}&longitude=${place.lon}&current=cloud_cover,weather_code`);
+        session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, cancellable, (_session, res) => {
+            try {
+                const bytes = session.send_and_read_finish(res);
+                if (message.get_status() !== Soup.Status.OK)
+                    throw new Error(`HTTP ${message.get_status()}`);
+                const current = JSON.parse(new TextDecoder().decode(bytes.get_data())).current;
+                this._fetched = {
+                    place: `${place.lat},${place.lon}`,
+                    conditions: conditionsFromWmo(current.weather_code, current.cloud_cover),
+                };
+                this._update();
+            }
+            catch (e) {
+                if (e instanceof GLib.Error && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
+                    return;
+                this._logger.log(`[Liquid Glass] The weather for the sky glass could not be fetched: ${e}`);
+            }
+        });
+    }
+}

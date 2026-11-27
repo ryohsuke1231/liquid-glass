@@ -3,6 +3,7 @@ import { BlurRenderer, ShaderPipelines, configureSamplerLayer, OCCLUSION_LAYER, 
 import { setUniformArray } from '../shellVersion.js';
 import { hexToColorArray } from '../animation.js';
 import { GROWTH_CURVE_POINTS } from '../growthBars.js';
+import { skyLookStore } from '../sky/lookStore.js';
 // Must match glass.frag's `#define MAX_GLASS_REGIONS 16`.
 export const MAX_GLASS_REGIONS = 16;
 const ATTACHED_EDGES = ['none', 'top', 'bottom', 'left', 'right'];
@@ -25,6 +26,7 @@ export class GlassRenderer {
     geometry;
     material;
     _outline = null;
+    _unsubscribeLook = null;
     _repaint;
     _shapeTexture = null;
     _occlusionTexture = null;
@@ -38,6 +40,10 @@ export class GlassRenderer {
         this.geometry = new GlassGeometry(this.uniforms.values);
         this.material = new MaterialSettings(params.settings, this.uniforms, this.blur, params.setDiagnostics, () => this._repaintIfDirty());
         this.material.initialize();
+        this._unsubscribeLook = skyLookStore.subscribe(() => {
+            this.uniforms.refreshLook();
+            this._repaint();
+        });
         // Unset, the threshold would read as 0 and hide the whole glass.
         if (params.shapeTexture)
             this.uniforms.set('occlusion_threshold', 2);
@@ -118,6 +124,8 @@ export class GlassRenderer {
     }
 
     cleanup() {
+        this._unsubscribeLook?.();
+        this._unsubscribeLook = null;
         this._shapeTexture = null;
         this._occlusionTexture = null;
         this._outline?.clear();
@@ -557,6 +565,7 @@ export class GlassGeometry {
 
 export class UniformState {
     _pipeline = null;
+    _lookOnly = new Set();
 
     get values() { return this._pendingUniforms; }
 
@@ -609,9 +618,25 @@ export class UniformState {
         }
     }
 
-    _applyUniform(name, value) {
+    // The value the shader gets: the set one, with the sky's look over it.
+    _shown(name, value) {
+        const look = skyLookStore.look;
+        if (!look)
+            return value;
+        const replaced = look.set[name] ?? value;
+        return replaced * (look.scale[name] ?? 1);
+    }
+
+    /** Writes the values the sky's look changed. */
+    refreshLook() {
+        if (this._pipeline)
+            this.flush();
+    }
+
+    _applyUniform(name, requested) {
         if (!this._pipeline)
             return;
+        const value = this._shown(name, requested);
         if (this._appliedUniforms.get(name) === value)
             return;
         let loc = this._compUniforms.get(name);
@@ -626,6 +651,13 @@ export class UniformState {
     flush() {
         for (const [name, value] of this._pendingUniforms) {
             this._applyUniform(name, value);
+        }
+        // Uniforms only the look sets, such as the weather's, return to 0 when it goes.
+        for (const name of Object.keys(skyLookStore.look?.set ?? {}))
+            this._lookOnly.add(name);
+        for (const name of this._lookOnly) {
+            if (!this._pendingUniforms.has(name))
+                this._applyUniform(name, 0);
         }
         for (const [name, values] of this._pendingUniformArrays) {
             this._applyUniformArray(name, values);
@@ -823,6 +855,14 @@ export class MaterialSettings {
         const applyBackdropHighlights = () => {
             this._uniforms.set('highlight_backdrop_color', settings.get_boolean('glass-backdrop-highlights') ? 1.0 : 0.0);
         };
+        const applyLensDirection = () => {
+            this._uniforms.set('lens_flip', settings.get_boolean('glass-lens-inward') ? 1.0 : 0.0);
+        };
+        applyLensDirection();
+        this._settingsIds.push(settings.connect('changed::glass-lens-inward', () => {
+            applyLensDirection();
+            this._repaintIfDirty();
+        }));
         applyBackdropHighlights();
         const highlightsId = settings.connect('changed::glass-backdrop-highlights', () => {
             applyBackdropHighlights();

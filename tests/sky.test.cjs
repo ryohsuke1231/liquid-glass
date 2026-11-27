@@ -1,0 +1,73 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { loadModule } = require('./helpers/load-module.cjs');
+const { dist } = require('./helpers/gpu.cjs');
+
+const { sunPosition } = loadModule(path.join(dist, 'sky/sun.js'), {});
+const { tintSky } = loadModule(path.join(dist, 'sky/skyColor.js'), {});
+const look = loadModule(path.join(dist, 'sky/skyLook.js'), {});
+
+const TOKYO = [35.68, 139.69];
+
+test('the sun at noon in Tokyo in midsummer is high in the south', () => {
+  const sun = sunPosition(Date.UTC(2026, 5, 21, 2, 56), ...TOKYO);
+  assert.ok(sun.altitude > 76 && sun.altitude < 80, `altitude ${sun.altitude}`);
+  assert.ok(sun.azimuth > 150 && sun.azimuth < 210, `azimuth ${sun.azimuth}`);
+});
+
+test('the sun is in the east in the morning and the west in the evening', () => {
+  const morning = sunPosition(Date.UTC(2026, 2, 20, 21, 0), ...TOKYO);
+  const evening = sunPosition(Date.UTC(2026, 2, 20, 8, 0), ...TOKYO);
+  assert.ok(morning.azimuth > 60 && morning.azimuth < 120, `morning ${morning.azimuth}`);
+  assert.ok(evening.azimuth > 240 && evening.azimuth < 300, `evening ${evening.azimuth}`);
+});
+
+test('the sun is below the horizon at midnight and the night side of the world', () => {
+  assert.ok(sunPosition(Date.UTC(2026, 5, 21, 15, 0), ...TOKYO).altitude < -20);
+});
+
+test('the rim light is from the left in the morning, above at noon and from the right in the evening', () => {
+  const at = (hour, minute) => look.lightAngle(sunPosition(Date.UTC(2026, 2, 20, hour, minute), ...TOKYO), TOKYO[0]);
+  assert.ok(at(22, 0) > 120, 'morning');
+  const noon = at(3, 0);
+  assert.ok(noon > 75 && noon < 105, `noon ${noon}`);
+  assert.ok(at(7, 30) < 60, 'evening');
+});
+
+test('the sky is blue at noon, orange at sunset, dark at night, and grey under cloud', () => {
+  const [r, , b] = tintSky(60, 0);
+  assert.ok(b > r + 0.2, 'blue');
+  const [sr, , sb] = tintSky(2, 0);
+  assert.ok(sr > sb + 0.3, 'orange');
+  assert.ok(Math.max(...tintSky(-30, 0)) < 0.25, 'night');
+  const [gr, gg, gb] = tintSky(60, 1);
+  assert.ok(Math.max(gr, gg, gb) - Math.min(gr, gg, gb) < 0.02, 'grey');
+});
+
+test('weather codes map to conditions', () => {
+  assert.equal(look.conditionsFromWmo(0, 5).kind, 'clear');
+  assert.equal(look.conditionsFromWmo(3, 100).kind, 'cloudy');
+  assert.equal(look.conditionsFromWmo(45, 100).kind, 'cloudy');
+  assert.equal(look.conditionsFromWmo(2, 30).kind, 'clear');
+  assert.equal(look.conditionsFromWmo(2, 80).kind, 'cloudy');
+  assert.equal(look.conditionsFromWmo(63, 100).kind, 'rain');
+  assert.equal(look.conditionsFromWmo(95, 100).kind, 'rain');
+  const snow = look.conditionsFromWmo(75, 100);
+  assert.equal(snow.kind, 'snow');
+  assert.equal(snow.intensity, 1);
+});
+
+test('the look follows the options', () => {
+  const sun = { altitude: 30, azimuth: 180 };
+  const rain = look.conditionsOf('rain');
+  const none = look.lookFor(sun, 35, rain, { sunlight: false, tint: false, weather: false });
+  assert.deepEqual(none, { set: {}, scale: {} });
+  const all = look.lookFor(sun, 35, rain, { sunlight: true, tint: true, weather: true });
+  assert.ok('light_angle_deg' in all.set && 'tint_r' in all.set);
+  assert.equal(all.set.weather_mode, 3);
+  assert.ok(all.set.weather_amount > 0.5);
+  const clear = look.lookFor(sun, 35, look.conditionsOf('clear'), { sunlight: false, tint: false, weather: true });
+  assert.equal(clear.set.weather_amount, 0);
+  assert.ok(clear.scale.saturation > 1);
+});

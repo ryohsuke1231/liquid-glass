@@ -214,6 +214,18 @@ The widgets and the clock are hidden in the overview, together with the windows.
 
 Their right-click menu just appears; under **Appearance → Desktop widgets** it can instead grow out of a drop of glass where you clicked, or open on a spring.
 
+### Sky and Weather (experimental)
+
+**Follow the sky** (Desktop → Sky and weather, off by default) makes the glass of the whole shell follow the sky outside:
+
+- **Light from the sun**: the edge light comes from where the sun is, for the place you set: from the left in the morning, from above at noon and from the right in the evening, and dimmer at night.
+- **Sky-colored tint**: the tint of every glass becomes the color of the sky, blue by day, orange and pink at sunrise and sunset, dark blue at night, and grey under cloud. This replaces the tint settings while it is on.
+- **Show the weather**: clear glass is brighter and more vivid; cloudy glass turns grey and veiled; rainy glass is clear with water drops (spherical caps that refract what is behind them, with a glint and a glow); snowy glass is frosted white with ice crystals growing in from its edges.
+
+The sun and the sky's colour are worked out on your computer from the place and the time. The place is the one set for the weather widget, or else the location set in GNOME Weather. The weather comes from [Open-Meteo](https://open-meteo.com/), which is sent the place's coordinates every half hour; pick a weather yourself (**Weather** → Always clear, cloudy, rain or snow) and nothing is sent.
+
+**Lens** (Rendering page) turns the glass's edge lens inward, so the edge dips instead of bulging and bends the backdrop outwards.
+
 ### Launcher
 
 A search field on glass in the middle of the screen, like Spotlight, opened with <kbd>Super</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> (changeable in the preferences). It asks the same search providers as the overview, so it finds applications, settings, files, calculations and whatever else your installed apps provide, as far as they are enabled in Settings → Search. Use the arrow keys and <kbd>Enter</kbd>, or click a result; <kbd>Esc</kbd> or a click outside closes it.
@@ -362,6 +374,7 @@ A significant part of this codebase was written with the help of AI coding assis
 - [x] Top bar in the dock: the top bar's buttons sit in Dash to Dock, left and right of the apps, and the bar is hidden
 - [x] Choose which icons the quick settings button shows
 - [x] The dock's app names grow out of its glass, and window previews on hover
+- [x] Experimental: the glass follows the sky (sun-lit edge, sky-colored tint, clouds, rain, snow), and an inward lens
 
 ### Next
 - [ ] Publish to extensions.gnome.org

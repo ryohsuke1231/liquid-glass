@@ -42,6 +42,15 @@ uniform float corner_smoothing_enabled;
 uniform float ao_intensity; // 0 = none, 1 = fully black at the edge
 uniform float ao_radius;    // px inward over which the band fades out
 uniform float light_angle_deg;
+// 1 turns the lens inward: the surface dips instead of bulging, so the edge
+// bends the backdrop outwards. Unset (0) is the usual outward lens.
+uniform float lens_flip;
+// The weather's surface: 2 cloudy, 3 rain, 4 snow; 0 and 1 leave the glass as it is.
+uniform float weather_mode;
+// How much rain falls or frost grows, 0 to 1.
+uniform float weather_amount;
+// A veil over the backdrop: grey under clouds, white with snow.
+uniform float weather_haze;
 uniform float shadow_radius;
 uniform float shadow_intensity;
 // Room (px) the drop shadow has outside the glass before the actor clips it.
@@ -847,6 +856,103 @@ vec3 applySCB(vec3 color, float b, float c, float s) {
     return max(color, 0.0);
 }
 
+
+// Weather. Raindrops are spherical caps sitting on the glass; the view ray is
+// refracted at the water's surface (n = 1.33) and travels on to the backdrop,
+// so each drop shows a small, turned-over picture of what is behind it.
+// Frost is a crystal pattern that grows in from the edge.
+
+#define DROP_CELL 40.0
+#define DROP_MAX_RADIUS 15.0
+#define DROP_SIN_CONTACT 0.9
+#define WATER_ETA 0.7519
+#define DROP_FOCUS 2.4
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+               mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+// The drop covering p, if any: where its picture is taken from (offsetPx),
+// the surface's normal, how much of the pixel it covers, and how far out
+// from its middle the pixel is (0 to 1).
+void rainDrops(vec2 p, float amount, out vec2 offsetPx, out vec3 dropNormal, out float cover, out float rim) {
+    offsetPx = vec2(0.0);
+    dropNormal = vec3(0.0, 0.0, 1.0);
+    cover = 0.0;
+    rim = 0.0;
+    vec2 cell = floor(p / DROP_CELL);
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            vec2 c = cell + vec2(float(i), float(j));
+            if (hash21(c + 3.1) > amount * 0.75) continue;
+            vec2 jitter = vec2(hash21(c + 7.7), hash21(c + 13.3));
+            float size = hash21(c + 21.9);
+            float r = mix(4.0, DROP_MAX_RADIUS, size * size);
+            vec2 rho = p - (c + 0.25 + 0.5 * jitter) * DROP_CELL;
+            float rl = length(rho);
+            float edge = 1.0 - smoothstep(r - 1.0, r, rl);
+            if (edge <= cover) continue;
+
+            // The cap is a slice of a sphere of radius sphereR, its middle below the glass.
+            float sphereR = r / DROP_SIN_CONTACT;
+            float z = sqrt(max(sphereR * sphereR - rl * rl, 0.0));
+            vec3 n = vec3(rho, z) / sphereR;
+            vec3 t = refract(vec3(0.0, 0.0, -1.0), n, WATER_ETA);
+            // Through the water to the backdrop, a little more than the drop's own height behind it.
+            float height = z - sqrt(max(sphereR * sphereR - r * r, 0.0));
+            offsetPx = t.xy / max(-t.z, 0.15) * (r * DROP_FOCUS + height);
+            dropNormal = n;
+            cover = edge;
+            rim = rl / r;
+        }
+    }
+}
+
+// Frost's crystals at p: lines along the borders between cells and rays
+// of six from each cell's middle, as a thin film of ice grows.
+float frostLines(vec2 p) {
+    vec2 g = p / 30.0;
+    vec2 cell = floor(g);
+    float d1 = 8.0, d2 = 8.0;
+    vec2 nearest = vec2(0.0);
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            vec2 c = cell + vec2(float(i), float(j));
+            vec2 seed = c + vec2(hash21(c + 1.7), hash21(c + 5.3));
+            vec2 diff = seed - g;
+            float dist = length(diff);
+            if (dist < d1) {
+                d2 = d1;
+                d1 = dist;
+                nearest = diff;
+            } else if (dist < d2) {
+                d2 = dist;
+            }
+        }
+    }
+    float border = 1.0 - smoothstep(0.0, 0.07, d2 - d1);
+    float angle = atan(nearest.y, nearest.x);
+    float arms = pow(abs(cos(3.0 * angle)), 40.0) * (1.0 - smoothstep(0.1, 0.55, d1));
+    return clamp(border * 0.7 + arms * 0.9, 0.0, 1.0);
+}
+
+vec3 applyHaze(vec3 color) {
+    if (weather_haze <= 0.0) return color;
+    float luma = dot(color, vec3(0.299, 0.587, 0.114));
+    vec3 veil = weather_mode > 3.5 ? vec3(0.93, 0.96, 1.0) : mix(vec3(luma), vec3(0.6), 0.5);
+    return mix(color, veil, weather_haze);
+}
+
 void main() {
     vec2 resolution = vec2(resolution_x, resolution_y);
     vec2 uv = cogl_tex_coord_in[0].st;
@@ -933,7 +1039,7 @@ void main() {
         max(lensBand + gradientStep(resolution) + smoothZoneEarly,
             edgeFeather * 4.0),
         max(max(ao_radius, rim_width), outline_width + 1.0));
-    if (early_exit_enabled > 0.5 && debug_view < 0.5 && -d >= interiorThreshold) {
+    if (early_exit_enabled > 0.5 && debug_view < 0.5 && weather_mode < 2.5 && -d >= interiorThreshold) {
         vec2 uvFlat = stabilizedUV(uv, uv);
 
         // The same RGSS taps and spread as the full path away from the edge.
@@ -948,6 +1054,7 @@ void main() {
         flatRgb = applySCB(flatRgb, brightness, contrast, saturation);
         flatRgb = mix(flatRgb, activeTint, activeBaseStrength);
         flatRgb = mix(flatRgb, vec3(tint_r, tint_g, tint_b), tint_strength);
+        flatRgb = applyHaze(flatRgb);
 
         // Specular and sheen at N = (0, 0, 1): both reduce to the light's z,
         // and specMask to 0.65.
@@ -1049,6 +1156,7 @@ void main() {
 #else
     vec2 gradH = heightGradient(local_pos, box_size, corner, lensBand, max_z * lensScale, resolution);
 #endif
+    if (lens_flip > 0.5) gradH = -gradH;
     vec3 normal = getNormal(gradH);
 
     vec2 disp = getDisplacement(d, normal, resolution);
@@ -1073,6 +1181,31 @@ void main() {
     }
 
     disp = dispPx / max(resolution, vec2(1.0));
+
+    // Rain and frost. Their pictures are taken from different places than the
+    // lens's, so inside a drop or a crystal the lens's own offset gives way.
+    float dropCover = 0.0;
+    float dropRim = 0.0;
+    vec3 dropNormal = vec3(0.0, 0.0, 1.0);
+    float frostCover = 0.0;
+    float frostVein = 0.0;
+    if (weather_mode > 2.5) {
+        if (weather_mode < 3.5) {
+            vec2 dropOffset;
+            rainDrops(local_pos, weather_amount, dropOffset, dropNormal, dropCover, dropRim);
+            dropCover *= insideMask * smoothstep(0.0, 6.0, -d);
+            dispPx = mix(dispPx, dropOffset, dropCover);
+            normal = normalize(mix(normal, dropNormal, dropCover));
+        } else {
+            float grain = valueNoise(local_pos / 14.0);
+            float grown = exp(-depthPx / (24.0 + 70.0 * weather_amount)) * 1.15 + weather_amount * 0.3 + (grain - 0.5) * 0.55;
+            frostCover = clamp(grown, 0.0, 1.0) * insideMask;
+            frostVein = frostLines(local_pos) * frostCover;
+            vec2 scatter = (vec2(valueNoise(local_pos / 5.0), valueNoise(local_pos / 5.0 + 31.7)) - 0.5) * 16.0;
+            dispPx += scatter * frostCover;
+        }
+        disp = dispPx / max(resolution, vec2(1.0));
+    }
 
     // How far the sample point moves per screen pixel, i.e. this pixel's
     // footprint in the source. Computed analytically, since dFdx/dFdy are not
@@ -1127,6 +1260,13 @@ void main() {
     // Not multiplied by insideMask: the final composite applies the coverage
     // once, and applying it twice darkens the antialiased edge.
     vec3 baseColor = insideBaseColor;
+    baseColor = applyHaze(baseColor);
+    if (weather_mode > 3.5) {
+        vec3 ice = vec3(0.90, 0.95, 1.0);
+        baseColor = mix(baseColor, ice, frostCover * 0.5);
+        baseColor += ice * frostVein * 0.35;
+    }
+    baseColor *= 1.0 - dropCover * 0.35 * pow(dropRim, 3.0);
 
     // Inner shadow: darkest at the edge, gone ao_radius px inward. It is
     // applied below, once the rim light is known.
@@ -1170,7 +1310,17 @@ void main() {
 
     float alpha = insideMask;
 
-    float addedLight = (specularLight + finalRimLight + idleRim + sheenLight) * surface_light_enabled;
+    // Light caught by a drop: a glint on the side facing the sun and a glow where the water gathers it, opposite.
+    float dropLight = 0.0;
+    if (dropCover > 0.0) {
+        vec3 sunDir = normalize(vec3(cos(lightAngleRad), -sin(lightAngleRad), 0.7));
+        float glint = pow(max(dot(reflect(-sunDir, dropNormal), vec3(0.0, 0.0, 1.0)), 0.0), 40.0);
+        vec2 outward = normalize(dropNormal.xy + vec2(1.0e-4));
+        float glow = pow(max(dot(outward, -normalize(sunDir.xy + vec2(1.0e-4))), 0.0), 3.0) *
+            smoothstep(0.45, 0.95, dropRim) * 0.28;
+        dropLight = (glint * 0.9 + glow) * dropCover;
+    }
+    float addedLight = (specularLight + finalRimLight + idleRim + sheenLight) * surface_light_enabled + dropLight;
 
     // Screen blend, which cannot blow out a white background the way adding
     // does.

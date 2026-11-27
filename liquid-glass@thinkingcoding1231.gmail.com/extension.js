@@ -23,6 +23,7 @@ import {Launcher} from './dist/launcherManager.js';
 import {IconStyler} from './dist/iconStyle/iconStyler.js';
 import {Logger, setUtilsLogger} from './dist/logger.js';
 import {adaptiveColorTweener} from './dist/animation.js';
+import {SkyGlass} from './dist/sky/skyGlass.js';
 import {installGlassDiagnostics, removeGlassDiagnostics, DumpShortcut} from './dist/diagnostics.js';
 import {trackViewPaints, untrackViewPaints} from './dist/rendering/backdropGlass.js';
 import {clearShaderSources} from './dist/rendering/pipelines.js';
@@ -128,10 +129,16 @@ export default class LiquidGlassExtension extends Extension {
 
     this._dumpShortcut = new DumpShortcut(this._settings);
     this._dumpShortcut.setup();
+
+    this._skyGlass = new SkyGlass(this._settings, this._logger);
+    this._skyGlass.setup();
   }
 
   // Also runs after a failed enable(), when only some of these exist.
   disable() {
+    this._skyGlass?.cleanup();
+    this._skyGlass = null;
+
     this._dumpShortcut?.cleanup();
     this._dumpShortcut = null;
 
