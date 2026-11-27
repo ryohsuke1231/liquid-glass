@@ -50,9 +50,9 @@ function smoothstep(lo, hi, x) {
  */
 export function lightAngle(sun, lat) {
     const facing = lat >= 0 ? 180 : 0;
-    const across = Math.sin((sun.azimuth - facing) * Math.PI / 180) * Math.cos(Math.max(sun.altitude, 0) * Math.PI / 180);
-    // Under the horizon the light comes along the horizon, from the side the sun is on.
-    const up = Math.max(Math.sin(sun.altitude * Math.PI / 180), 0.04);
+    const across = Math.sin((sun.azimuth - facing) * Math.PI / 180) * Math.cos(sun.altitude * Math.PI / 180);
+    // A sun below the horizon still lights from its direction: from underneath.
+    const up = Math.sin(sun.altitude * Math.PI / 180);
     const degrees = Math.atan2(up, across) * 180 / Math.PI;
     return (degrees + 360) % 360;
 }
@@ -72,11 +72,9 @@ export function lookFor(sun, lat, conditions, options) {
     const scale = {};
     if (options.sunlight) {
         set.light_angle_deg = lightAngle(sun, lat);
-        // Dim the rim at night, as there is little to light it. Clouds soften it as well.
-        const day = 0.3 + 0.7 * smoothstep(-6, 12, sun.altitude);
-        const cloudy = 1 - 0.45 * conditions.cloud;
-        scale.rim_intensity = day * cloudy;
-        scale.specular_intensity = day * cloudy;
+        // The rim is stronger than the user's own, spread wider round the edge, and clouds soften it a little.
+        scale.rim_intensity = 2.6 * (1 - 0.3 * conditions.cloud);
+        scale.rim_directional_power = 0.6;
     }
     if (options.tint) {
         const [r, g, b] = tintSky(sun.altitude, conditions.cloud);
@@ -91,7 +89,7 @@ export function lookFor(sun, lat, conditions, options) {
         set.weather_mode = conditions.kind === 'rain' ? 3 : conditions.kind === 'snow' ? 4 : conditions.kind === 'cloudy' ? 2 : 1;
         set.weather_amount = conditions.kind === 'rain' || conditions.kind === 'snow' ? 0.35 + 0.65 * conditions.intensity : 0;
         // A grey veil for clouds, a milky frost for snow.
-        set.weather_haze = conditions.kind === 'cloudy' ? 0.22 * conditions.cloud : conditions.kind === 'snow' ? 0.3 : 0;
+        set.weather_haze = conditions.kind === 'cloudy' ? 0.22 * conditions.cloud : conditions.kind === 'snow' ? 0.12 : 0;
         if (conditions.kind === 'rain')
             scale.tint_strength = 0.6;
     }

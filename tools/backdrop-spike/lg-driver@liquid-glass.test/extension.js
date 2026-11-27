@@ -3899,14 +3899,14 @@ export default class LgDriver extends Extension {
     }
     if (parts.includes('sky')) {
       // The glass under the sky: the sun at several hours and each weather, on the clock and the dock, and the lens
-      // turned inward. The place is Tokyo; the time is set by patching SkyGlass._now.
+      // turned inward. The place is Kitakata; the time is set by patching SkyGlass._now.
       settings.set_boolean('output-logs', true);
       (await this._lgModule('desktop/clock.js')).GlassClock.prototype._timeText = () => '12:34';
       settings.set_boolean('glass-clock-show-date', false);
       settings.set_string('glass-clock-position', 'center');
       settings.set_int('glass-clock-size', Number(GLib.getenv('LG_DRV_CLOCK_SIZE') ?? 240));
       settings.set_boolean('enable-glass-clock', true);
-      settings.set_value('weather-place', new GLib.Variant('(sdd)', ['Tokyo', 35.68, 139.69]));
+      settings.set_value('weather-place', new GLib.Variant('(sdd)', ['Kitakata', 37.65, 139.87]));
       const {SkyGlass} = await this._lgModule('sky/skyGlass.js');
       const lg = Extension.lookupByUUID(LG_UUID);
       const sky = lg.stateObj?._skyGlass ?? lg._skyGlass;
@@ -3918,7 +3918,7 @@ export default class LgDriver extends Extension {
       const cases = [
         ['noon-clear', [3, 0], 'clear'], ['noon-cloudy', [3, 0], 'cloudy'], ['noon-rain', [3, 0], 'rain'],
         ['noon-snow', [3, 0], 'snow'], ['morning-clear', [21, 30], 'clear'], ['sunset-clear', [7, 30], 'clear'],
-        ['sunset-rain', [7, 30], 'rain'], ['night-clear', [14, 0], 'clear'],
+        ['sunset-rain', [7, 30], 'rain'], ['night-clear', [14, 0], 'clear'], ['evening-2036', [11, 36], 'clear'],
       ];
       const {UniformState} = await this._lgModule('rendering/glassRenderer.js');
       const refresh = UniformState.prototype.refreshLook;

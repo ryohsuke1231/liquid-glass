@@ -623,6 +623,16 @@ export class UniformState {
 
   get values(): ReadonlyMap<string, number> { return this._pendingUniforms; }
 
+  /** What the shader gets, with the sky's look over the user's values: what the glass shows. */
+  get shownValues(): ReadonlyMap<string, number> {
+    const out = new Map<string, number>();
+    for (const [name, value] of this._pendingUniforms) out.set(name, this._shown(name, value));
+    for (const name of Object.keys(skyLookStore.look?.set ?? {})) {
+      if (!out.has(name)) out.set(name, this._shown(name, 0));
+    }
+    return out;
+  }
+
   attach(pipeline: Cogl.Pipeline | null): void {
     this._pipeline = pipeline;
     this._compUniforms.clear();

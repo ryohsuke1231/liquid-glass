@@ -857,16 +857,14 @@ vec3 applySCB(vec3 color, float b, float c, float s) {
 }
 
 
-// Weather. Raindrops are spherical caps sitting on the glass; the view ray is
-// refracted at the water's surface (n = 1.33) and travels on to the backdrop,
-// so each drop shows a small, turned-over picture of what is behind it.
+// Weather. Under rain the glass is itself a drop of water: a spherical cap
+// as wide as the glass, whose surface refracts the view ray (n = 1.33) on to
+// the backdrop, so the edge shows a turned-over picture of what is behind it.
 // Frost is a crystal pattern that grows in from the edge.
 
-#define DROP_CELL 40.0
-#define DROP_MAX_RADIUS 15.0
 #define DROP_SIN_CONTACT 0.9
 #define WATER_ETA 0.7519
-#define DROP_FOCUS 2.4
+#define DROP_FOCUS 1.0
 
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -880,42 +878,6 @@ float valueNoise(vec2 p) {
     f = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
                mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
-}
-
-// The drop covering p, if any: where its picture is taken from (offsetPx),
-// the surface's normal, how much of the pixel it covers, and how far out
-// from its middle the pixel is (0 to 1).
-void rainDrops(vec2 p, float amount, out vec2 offsetPx, out vec3 dropNormal, out float cover, out float rim) {
-    offsetPx = vec2(0.0);
-    dropNormal = vec3(0.0, 0.0, 1.0);
-    cover = 0.0;
-    rim = 0.0;
-    vec2 cell = floor(p / DROP_CELL);
-    for (int j = -1; j <= 1; j++) {
-        for (int i = -1; i <= 1; i++) {
-            vec2 c = cell + vec2(float(i), float(j));
-            if (hash21(c + 3.1) > amount * 0.75) continue;
-            vec2 jitter = vec2(hash21(c + 7.7), hash21(c + 13.3));
-            float size = hash21(c + 21.9);
-            float r = mix(4.0, DROP_MAX_RADIUS, size * size);
-            vec2 rho = p - (c + 0.25 + 0.5 * jitter) * DROP_CELL;
-            float rl = length(rho);
-            float edge = 1.0 - smoothstep(r - 1.0, r, rl);
-            if (edge <= cover) continue;
-
-            // The cap is a slice of a sphere of radius sphereR, its middle below the glass.
-            float sphereR = r / DROP_SIN_CONTACT;
-            float z = sqrt(max(sphereR * sphereR - rl * rl, 0.0));
-            vec3 n = vec3(rho, z) / sphereR;
-            vec3 t = refract(vec3(0.0, 0.0, -1.0), n, WATER_ETA);
-            // Through the water to the backdrop, a little more than the drop's own height behind it.
-            float height = z - sqrt(max(sphereR * sphereR - r * r, 0.0));
-            offsetPx = t.xy / max(-t.z, 0.15) * (r * DROP_FOCUS + height);
-            dropNormal = n;
-            cover = edge;
-            rim = rl / r;
-        }
-    }
 }
 
 // Frost's crystals at p: lines along the borders between cells and rays
@@ -1157,6 +1119,27 @@ void main() {
     vec2 gradH = heightGradient(local_pos, box_size, corner, lensBand, max_z * lensScale, resolution);
 #endif
     if (lens_flip > 0.5) gradH = -gradH;
+
+    // The glass as a drop: how steeply a cap as wide as the glass rises at each depth, inwards from the edge.
+    float dropEdge = 0.0;
+    if (weather_mode > 2.5 && weather_mode < 3.5) {
+#ifdef LG_SHAPE_TEXTURE
+        float dropW = max(shape_band, 1.0);
+        vec2 sdStep = vec2(1.0, 0.0);
+        vec2 sdGrad = 0.5 * vec2(shapeTextureSD(local_pos + sdStep.xy) - shapeTextureSD(local_pos - sdStep.xy),
+                                 shapeTextureSD(local_pos + sdStep.yx) - shapeTextureSD(local_pos - sdStep.yx));
+#else
+        float dropW = max(min(box_size.x, box_size.y), 1.0);
+        vec2 sdStep = vec2(1.0, 0.0);
+        vec2 sdGrad = 0.5 * vec2(sdGlass(local_pos + sdStep.xy, box_size, corner) - sdGlass(local_pos - sdStep.xy, box_size, corner),
+                                 sdGlass(local_pos + sdStep.yx, box_size, corner) - sdGlass(local_pos - sdStep.yx, box_size, corner));
+#endif
+        float dropDepth = clamp(-d, 0.0, dropW);
+        float sphereR = dropW / DROP_SIN_CONTACT;
+        float rise = dropW - dropDepth;
+        gradH = -normalize(sdGrad + vec2(1.0e-5)) * (rise / sqrt(max(sphereR * sphereR - rise * rise, 1.0e-3)));
+        dropEdge = 1.0 - dropDepth / dropW;
+    }
     vec3 normal = getNormal(gradH);
 
     vec2 disp = getDisplacement(d, normal, resolution);
@@ -1182,8 +1165,8 @@ void main() {
 
     disp = dispPx / max(resolution, vec2(1.0));
 
-    // Rain and frost. Their pictures are taken from different places than the
-    // lens's, so inside a drop or a crystal the lens's own offset gives way.
+    // Rain and frost. Under rain the edge's picture comes from the drop's own refraction; under frost
+    // the crystals scatter it.
     float dropCover = 0.0;
     float dropRim = 0.0;
     vec3 dropNormal = vec3(0.0, 0.0, 1.0);
@@ -1191,17 +1174,26 @@ void main() {
     float frostVein = 0.0;
     if (weather_mode > 2.5) {
         if (weather_mode < 3.5) {
-            vec2 dropOffset;
-            rainDrops(local_pos, weather_amount, dropOffset, dropNormal, dropCover, dropRim);
-            dropCover *= insideMask * smoothstep(0.0, 6.0, -d);
-            dispPx = mix(dispPx, dropOffset, dropCover);
-            normal = normalize(mix(normal, dropNormal, dropCover));
+#ifdef LG_SHAPE_TEXTURE
+            float focusW = max(shape_band, 1.0);
+#else
+            float focusW = max(min(box_size.x, box_size.y), 1.0);
+#endif
+            vec3 bent = refract(vec3(0.0, 0.0, -1.0), normal, WATER_ETA);
+            float riseR = focusW / DROP_SIN_CONTACT;
+            float inner = focusW * (1.0 - dropEdge);
+            float height = sqrt(max(riseR * riseR - (focusW - inner) * (focusW - inner), 0.0)) -
+                           sqrt(max(riseR * riseR - focusW * focusW, 0.0));
+            dispPx = bent.xy / max(-bent.z, 0.15) * (focusW * DROP_FOCUS + height);
+            dropNormal = normal;
+            dropRim = dropEdge;
+            dropCover = insideMask;
         } else {
             float grain = valueNoise(local_pos / 14.0);
-            float grown = exp(-depthPx / (24.0 + 70.0 * weather_amount)) * 1.15 + weather_amount * 0.3 + (grain - 0.5) * 0.55;
+            float grown = exp(-depthPx / (24.0 + 70.0 * weather_amount)) * 0.8 + weather_amount * 0.15 + (grain - 0.5) * 0.5;
             frostCover = clamp(grown, 0.0, 1.0) * insideMask;
             frostVein = frostLines(local_pos) * frostCover;
-            vec2 scatter = (vec2(valueNoise(local_pos / 5.0), valueNoise(local_pos / 5.0 + 31.7)) - 0.5) * 16.0;
+            vec2 scatter = (vec2(valueNoise(local_pos / 5.0), valueNoise(local_pos / 5.0 + 31.7)) - 0.5) * 8.0;
             dispPx += scatter * frostCover;
         }
         disp = dispPx / max(resolution, vec2(1.0));
@@ -1263,8 +1255,8 @@ void main() {
     baseColor = applyHaze(baseColor);
     if (weather_mode > 3.5) {
         vec3 ice = vec3(0.90, 0.95, 1.0);
-        baseColor = mix(baseColor, ice, frostCover * 0.5);
-        baseColor += ice * frostVein * 0.35;
+        baseColor = mix(baseColor, ice, frostCover * 0.3);
+        baseColor += ice * frostVein * 0.2;
     }
     baseColor *= 1.0 - dropCover * 0.35 * pow(dropRim, 3.0);
 

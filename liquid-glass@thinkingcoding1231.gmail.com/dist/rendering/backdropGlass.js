@@ -244,7 +244,7 @@ export const GlassActor = GObject.registerClass(class GlassActor extends Clutter
     }
 
     get uniformValues() {
-        return this._renderer.uniforms.values;
+        return this._renderer.uniforms.shownValues;
     }
 
     /**

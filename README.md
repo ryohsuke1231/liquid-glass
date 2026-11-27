@@ -218,9 +218,9 @@ Their right-click menu just appears; under **Appearance → Desktop widgets** it
 
 **Follow the sky** (Desktop → Sky and weather, off by default) makes the glass of the whole shell follow the sky outside:
 
-- **Light from the sun**: the edge light comes from where the sun is, for the place you set: from the left in the morning, from above at noon and from the right in the evening, and dimmer at night.
+- **Light from the sun**: the edge light comes from where the sun is, for the place you set: from the left in the morning, from above at noon and from the right in the evening. At night it comes from where the sun is below the horizon, that is from underneath. The edge light is stronger and wider than the usual one while this is on.
 - **Sky-colored tint**: the tint of every glass becomes the color of the sky, blue by day, orange and pink at sunrise and sunset, dark blue at night, and grey under cloud. This replaces the tint settings while it is on.
-- **Show the weather**: clear glass is brighter and more vivid; cloudy glass turns grey and veiled; rainy glass is clear with water drops (spherical caps that refract what is behind them, with a glint and a glow); snowy glass is frosted white with ice crystals growing in from its edges.
+- **Show the weather**: clear glass is brighter and more vivid; cloudy glass turns grey and veiled; rainy glass is itself a drop of water: a spherical cap as wide as the glass, whose surface refracts what is behind it as water does, with a glint and a glow; snowy glass is lightly frosted, with ice crystals growing in from its edges.
 
 The sun and the sky's colour are worked out on your computer from the place and the time. The place is the one set for the weather widget, or else the location set in GNOME Weather. The weather comes from [Open-Meteo](https://open-meteo.com/), which is sent the place's coordinates every half hour; pick a weather yourself (**Weather** → Always clear, cloudy, rain or snow) and nothing is sent.
 
@@ -374,7 +374,7 @@ A significant part of this codebase was written with the help of AI coding assis
 - [x] Top bar in the dock: the top bar's buttons sit in Dash to Dock, left and right of the apps, and the bar is hidden
 - [x] Choose which icons the quick settings button shows
 - [x] The dock's app names grow out of its glass, and window previews on hover
-- [x] Experimental: the glass follows the sky (sun-lit edge, sky-colored tint, clouds, rain, snow), and an inward lens
+- [x] Experimental: the glass follows the sky (sun-lit edge, sky-colored tint, clouds, a drop-shaped lens in rain, frost in snow), and an inward lens
 
 ### Next
 - [ ] Publish to extensions.gnome.org

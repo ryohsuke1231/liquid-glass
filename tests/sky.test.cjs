@@ -35,6 +35,14 @@ test('the rim light is from the left in the morning, above at noon and from the 
   assert.ok(at(7, 30) < 60, 'evening');
 });
 
+test('a sun below the horizon still lights the rim, from underneath and from its side', () => {
+  // Kitakata at 20:36 in late November: the sun is far below the horizon, in the north-west.
+  const sun = sunPosition(Date.UTC(2026, 10, 27, 11, 36), 37.65, 139.87);
+  assert.ok(sun.altitude < -40, `altitude ${sun.altitude}`);
+  const angle = look.lightAngle(sun, 37.65);
+  assert.ok(angle > 250 && angle < 340, `angle ${angle}`);
+});
+
 test('the sky is blue at noon, orange at sunset, dark at night, and grey under cloud', () => {
   const [r, , b] = tintSky(60, 0);
   assert.ok(b > r + 0.2, 'blue');

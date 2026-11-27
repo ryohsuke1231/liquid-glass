@@ -276,7 +276,7 @@ export const GlassActor = GObject.registerClass(
     }
 
     get uniformValues(): ReadonlyMap<string, number> {
-      return this._renderer.uniforms.values;
+      return this._renderer.uniforms.shownValues;
     }
 
     /**

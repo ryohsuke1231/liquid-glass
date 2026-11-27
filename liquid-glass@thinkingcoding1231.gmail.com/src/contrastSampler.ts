@@ -258,7 +258,15 @@ export interface GlassTone {
   tint: [number, number, number];
   tintStrength: number;
   light: number;
+  // The weather's veil over the glass: how much, and whether it is the white of snow rather than a grey.
+  haze?: number;
+  snow?: boolean;
+  // How much of the glass the frost covers on average, which makes it whiter.
+  frost?: number;
 }
+
+// About how much of the glass the frost in glass.frag covers, times the share of ice it mixes in.
+const FROST_MEAN_COVER = 0.3 * 0.55;
 
 // The z of glass.frag's light direction, normalize(cos a, sin a, 0.38).
 const LIGHT_FACING = 0.38 / Math.sqrt(1 + 0.38 * 0.38);
@@ -277,6 +285,9 @@ export function glassToneOf(values: ReadonlyMap<string, number>): GlassTone {
     tint: [get('tint_r', 1), get('tint_g', 1), get('tint_b', 1)],
     tintStrength: _clamp(get('tint_strength', 0), 0, 1),
     light: (specular + sheen) * get('surface_light_enabled', 1),
+    haze: get('weather_haze', 0),
+    snow: get('weather_mode', 0) > 3.5,
+    frost: get('weather_mode', 0) > 3.5 ? FROST_MEAN_COVER : 0,
   };
 }
 
@@ -285,13 +296,21 @@ export function tonedLuminance(r: number, g: number, b: number, tone: GlassTone)
   let cr = scb(r), cg = scb(g), cb = scb(b);
   const luma = 0.299 * cr + 0.587 * cg + 0.114 * cb;
   const t = tone.tintStrength;
-  const finish = (c: number, tint: number) => {
-    const tinted = Math.max(0, luma + (c - luma) * tone.saturation) * (1 - t) + tint * t;
-    return tinted + tone.light - tinted * tone.light;
-  };
-  cr = finish(cr, tone.tint[0]);
-  cg = finish(cg, tone.tint[1]);
-  cb = finish(cb, tone.tint[2]);
+  const tinted = [cr, cg, cb].map((c, i) =>
+    Math.max(0, luma + (c - luma) * tone.saturation) * (1 - t) + tone.tint[i] * t);
+  const haze = tone.haze ?? 0;
+  if (haze > 0) {
+    const tintedLuma = 0.299 * tinted[0] + 0.587 * tinted[1] + 0.114 * tinted[2];
+    const veil = tone.snow ? [0.93, 0.96, 1.0] : [0, 1, 2].map(() => tintedLuma * 0.5 + 0.3);
+    for (let i = 0; i < 3; i++) tinted[i] += (veil[i] - tinted[i]) * haze;
+  }
+  const frost = tone.frost ?? 0;
+  const ice = [0.90, 0.95, 1.0];
+  for (let i = 0; i < 3; i++) tinted[i] += (ice[i] - tinted[i]) * frost;
+  const finish = (c: number) => c + tone.light - c * tone.light;
+  cr = finish(tinted[0]);
+  cg = finish(tinted[1]);
+  cb = finish(tinted[2]);
   // The shader scales an overbright color down by its largest channel.
   const peak = Math.max(1, cr, cg, cb);
   return _luminanceFromRgb(_clamp(cr / peak, 0, 1) * 255, _clamp(cg / peak, 0, 1) * 255, _clamp(cb / peak, 0, 1) * 255);
