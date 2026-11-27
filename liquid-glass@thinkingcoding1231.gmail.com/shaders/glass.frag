@@ -864,7 +864,7 @@ vec3 applySCB(vec3 color, float b, float c, float s) {
 
 #define DROP_SIN_CONTACT 0.9
 #define WATER_ETA 0.7519
-#define DROP_FOCUS 1.0
+#define DROP_FOCUS 0.7
 
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -880,32 +880,82 @@ float valueNoise(vec2 p) {
                mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 
-// Frost's crystals at p: lines along the borders between cells and rays
-// of six from each cell's middle, as a thin film of ice grows.
-float frostLines(vec2 p) {
-    vec2 g = p / 30.0;
+// Lines of frost along the borders between cells of a few dozen pixels, as ice cracks.
+float frostCracks(vec2 p) {
+    vec2 g = p / 44.0;
     vec2 cell = floor(g);
     float d1 = 8.0, d2 = 8.0;
-    vec2 nearest = vec2(0.0);
     for (int j = -1; j <= 1; j++) {
         for (int i = -1; i <= 1; i++) {
             vec2 c = cell + vec2(float(i), float(j));
-            vec2 seed = c + vec2(hash21(c + 1.7), hash21(c + 5.3));
-            vec2 diff = seed - g;
-            float dist = length(diff);
+            float dist = length(c + vec2(hash21(c + 1.7), hash21(c + 5.3)) - g);
             if (dist < d1) {
                 d2 = d1;
                 d1 = dist;
-                nearest = diff;
             } else if (dist < d2) {
                 d2 = dist;
             }
         }
     }
-    float border = 1.0 - smoothstep(0.0, 0.07, d2 - d1);
-    float angle = atan(nearest.y, nearest.x);
-    float arms = pow(abs(cos(3.0 * angle)), 40.0) * (1.0 - smoothstep(0.1, 0.55, d1));
-    return clamp(border * 0.7 + arms * 0.9, 0.0, 1.0);
+    return 1.0 - smoothstep(0.0, 0.05, d2 - d1);
+}
+
+#define FROST_PATCH 150.0
+#define ICE_ETA 0.7634
+
+// Frost grows in patches, each its own: a bundle of a few straight needles of ice, almost parallel, running the
+// way the patch is turned and coming and going along their length; or a net of cracks; or only a haze. A needle
+// is a low ridge, so it tilts the surface across itself. `ridge` is how much needle there is at p, `tilt` the
+// way the needles' surface leans, `glow` the light that travels along them (more for a needle running the way
+// the sun shines), `cracks` and `haze` how much of each kind of patch covers p.
+void iceField(vec2 p, vec2 sun2, out float ridge, out vec2 tilt, out float glow, out float cracks, out float haze) {
+    ridge = 0.0;
+    tilt = vec2(0.0);
+    glow = 0.0;
+    cracks = 0.0;
+    haze = 0.0;
+    vec2 cell = floor(p / FROST_PATCH);
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            vec2 c = cell + vec2(float(i), float(j));
+            vec2 center = (c + 0.2 + 0.6 * vec2(hash21(c + 1.1), hash21(c + 2.2))) * FROST_PATCH;
+            float angle = hash21(c + 4.4) * 3.14159;
+            vec2 along = vec2(cos(angle), sin(angle));
+            vec2 across = vec2(-along.y, along.x);
+            vec2 rel = p - center;
+            float u = dot(rel, along);
+            float v = dot(rel, across);
+            // Longer along the needles than across them.
+            float reach = FROST_PATCH * (0.5 + 0.4 * hash21(c + 3.3));
+            float cover = 1.0 - smoothstep(0.55, 1.0, length(vec2(u * 0.55, v)) / reach);
+            if (cover <= 0.0) continue;
+            float kind = hash21(c + 11.3);
+            if (kind > 0.88) {
+                haze = max(haze, cover);
+            } else if (kind > 0.66) {
+                cracks = max(cracks, cover);
+            } else {
+                // Needles lean a little off the patch's direction, all alike, and wander slowly along their length.
+                float lean = (hash21(c + 6.6) - 0.5) * 0.12;
+                float wander = (valueNoise(vec2(u / 90.0, hash21(c + 8.8) * 40.0)) - 0.5) * 6.0;
+                float spacing = mix(7.0, 16.0, hash21(c + 5.5));
+                float vv = v + u * lean + wander;
+                float id = floor(vv / spacing);
+                float inLine = vv / spacing - id - 0.5;
+                float seed = dot(c, vec2(1.0, 57.0)) + id * 13.7;
+                if (hash21(vec2(seed, 2.0)) > 0.5) continue;
+                float x = (inLine - (hash21(vec2(seed, 3.0)) - 0.5) * 0.4) * spacing;
+                float w = mix(0.7, 1.7, hash21(vec2(seed, 4.0)));
+                float runs = smoothstep(0.38, 0.62, valueNoise(vec2(u / 60.0 + seed, seed * 0.37)));
+                float bump = exp(-(x * x) / (w * w)) * runs * cover;
+                ridge = max(ridge, bump);
+                tilt += across * (-2.0 * x / (w * w)) * bump;
+                float pulse = smoothstep(0.35, 0.9, valueNoise(vec2(u / 24.0 + seed * 1.7, seed)));
+                glow += bump * (0.3 + 0.7 * abs(dot(along, sun2))) * (0.25 + 0.75 * pulse);
+            }
+        }
+    }
+    glow = min(glow, 1.0);
 }
 
 vec3 applyHaze(vec3 color) {
@@ -1125,21 +1175,30 @@ void main() {
     if (weather_mode > 2.5 && weather_mode < 3.5) {
 #ifdef LG_SHAPE_TEXTURE
         float dropW = max(shape_band, 1.0);
-        vec2 sdStep = vec2(1.0, 0.0);
-        vec2 sdGrad = 0.5 * vec2(shapeTextureSD(local_pos + sdStep.xy) - shapeTextureSD(local_pos - sdStep.xy),
-                                 shapeTextureSD(local_pos + sdStep.yx) - shapeTextureSD(local_pos - sdStep.yx));
+#define DROP_SD(q) shapeTextureSD(q)
 #else
         float dropW = max(min(box_size.x, box_size.y), 1.0);
-        vec2 sdStep = vec2(1.0, 0.0);
-        vec2 sdGrad = 0.5 * vec2(sdGlass(local_pos + sdStep.xy, box_size, corner) - sdGlass(local_pos - sdStep.xy, box_size, corner),
-                                 sdGlass(local_pos + sdStep.yx, box_size, corner) - sdGlass(local_pos - sdStep.yx, box_size, corner));
+#define DROP_SD(q) sdGlass(q, box_size, corner)
 #endif
+        // The way in from the edge, averaged over a ring round the pixel. The distance field has creases (the
+        // diagonals from the corners, the ridge down the middle) where its direction jumps; a refraction that
+        // followed the jump would draw a line there. The average turns smoothly across them.
+        float ring = clamp(0.25 * dropW, 3.0, 28.0);
+        vec2 inward = vec2(0.0);
+        for (int k = 0; k < 8; k++) {
+            float ringAngle = 0.785398 * float(k);
+            vec2 q = local_pos + ring * vec2(cos(ringAngle), sin(ringAngle));
+            float d0 = DROP_SD(q);
+            inward -= vec2(DROP_SD(q + vec2(1.0, 0.0)) - d0, DROP_SD(q + vec2(0.0, 1.0)) - d0);
+        }
+        inward /= 8.0;
         float dropDepth = clamp(-d, 0.0, dropW);
         float sphereR = dropW / DROP_SIN_CONTACT;
         float rise = dropW - dropDepth;
-        gradH = -normalize(sdGrad + vec2(1.0e-5)) * (rise / sqrt(max(sphereR * sphereR - rise * rise, 1.0e-3)));
+        gradH = inward * (rise / sqrt(max(sphereR * sphereR - rise * rise, 1.0e-3)));
         dropEdge = 1.0 - dropDepth / dropW;
     }
+
     vec3 normal = getNormal(gradH);
 
     vec2 disp = getDisplacement(d, normal, resolution);
@@ -1172,6 +1231,7 @@ void main() {
     vec3 dropNormal = vec3(0.0, 0.0, 1.0);
     float frostCover = 0.0;
     float frostVein = 0.0;
+    float iceLight = 0.0;
     if (weather_mode > 2.5) {
         if (weather_mode < 3.5) {
 #ifdef LG_SHAPE_TEXTURE
@@ -1185,16 +1245,28 @@ void main() {
             float height = sqrt(max(riseR * riseR - (focusW - inner) * (focusW - inner), 0.0)) -
                            sqrt(max(riseR * riseR - focusW * focusW, 0.0));
             dispPx = bent.xy / max(-bent.z, 0.15) * (focusW * DROP_FOCUS + height);
+            // The picture is taken from inside the glass, which is as wide as the cap.
+            dispPx *= min(1.0, 1.6 * focusW / max(length(dispPx), 1.0e-3));
             dropNormal = normal;
             dropRim = dropEdge;
             dropCover = insideMask;
         } else {
-            float grain = valueNoise(local_pos / 14.0);
-            float grown = exp(-depthPx / (24.0 + 70.0 * weather_amount)) * 0.8 + weather_amount * 0.15 + (grain - 0.5) * 0.5;
-            frostCover = clamp(grown, 0.0, 1.0) * insideMask;
-            frostVein = frostLines(local_pos) * frostCover;
-            vec2 scatter = (vec2(valueNoise(local_pos / 5.0), valueNoise(local_pos / 5.0 + 31.7)) - 0.5) * 8.0;
-            dispPx += scatter * frostCover;
+            vec2 sun2 = vec2(cos(lightAngleRad), -sin(lightAngleRad));
+            float ridge, glow, crackCover, hazeCover;
+            vec2 tilt;
+            iceField(local_pos, sun2, ridge, tilt, glow, crackCover, hazeCover);
+            float edgeFrost = exp(-depthPx / (16.0 + 40.0 * weather_amount));
+            frostCover = clamp((edgeFrost * 0.45 + hazeCover * 0.5 + crackCover * 0.2) * (0.5 + 0.5 * weather_amount), 0.0, 1.0) * insideMask;
+            float cracks = frostCracks(local_pos) * crackCover * insideMask;
+            frostVein = glow * insideMask * 0.55 + cracks * 0.14;
+            // The needles bend what is behind them by the ridge's lean; the haze scatters it a little.
+            vec3 iceNormal = normalize(vec3(-tilt * 0.9, 1.0));
+            vec3 bentIce = refract(vec3(0.0, 0.0, -1.0), iceNormal, ICE_ETA);
+            vec2 scatter = (vec2(valueNoise(local_pos / 5.0), valueNoise(local_pos / 5.0 + 31.7)) - 0.5) * 5.0;
+            dispPx += bentIce.xy / max(-bentIce.z, 0.15) * 7.0 * insideMask + scatter * frostCover;
+            // A glint on the side of each needle that faces the sun.
+            vec3 sunDir3 = normalize(vec3(sun2, 0.7));
+            iceLight = pow(max(dot(reflect(-sunDir3, iceNormal), vec3(0.0, 0.0, 1.0)), 0.0), 18.0) * ridge * 0.7 * insideMask;
         }
         disp = dispPx / max(resolution, vec2(1.0));
     }
@@ -1255,8 +1327,8 @@ void main() {
     baseColor = applyHaze(baseColor);
     if (weather_mode > 3.5) {
         vec3 ice = vec3(0.90, 0.95, 1.0);
-        baseColor = mix(baseColor, ice, frostCover * 0.3);
-        baseColor += ice * frostVein * 0.2;
+        baseColor = mix(baseColor, ice, frostCover * 0.12);
+        baseColor += ice * frostVein * 0.4;
     }
     baseColor *= 1.0 - dropCover * 0.35 * pow(dropRim, 3.0);
 
@@ -1312,7 +1384,7 @@ void main() {
             smoothstep(0.45, 0.95, dropRim) * 0.28;
         dropLight = (glint * 0.9 + glow) * dropCover;
     }
-    float addedLight = (specularLight + finalRimLight + idleRim + sheenLight) * surface_light_enabled + dropLight;
+    float addedLight = (specularLight + finalRimLight + idleRim + sheenLight) * surface_light_enabled + dropLight + iceLight;
 
     // Screen blend, which cannot blow out a white background the way adding
     // does.

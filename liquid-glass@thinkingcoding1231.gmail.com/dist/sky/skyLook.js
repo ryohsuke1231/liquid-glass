@@ -72,9 +72,6 @@ export function lookFor(sun, lat, conditions, options) {
     const scale = {};
     if (options.sunlight) {
         set.light_angle_deg = lightAngle(sun, lat);
-        // The rim is stronger than the user's own, spread wider round the edge, and clouds soften it a little.
-        scale.rim_intensity = 2.6 * (1 - 0.3 * conditions.cloud);
-        scale.rim_directional_power = 0.6;
     }
     if (options.tint) {
         const [r, g, b] = tintSky(sun.altitude, conditions.cloud);
@@ -89,7 +86,7 @@ export function lookFor(sun, lat, conditions, options) {
         set.weather_mode = conditions.kind === 'rain' ? 3 : conditions.kind === 'snow' ? 4 : conditions.kind === 'cloudy' ? 2 : 1;
         set.weather_amount = conditions.kind === 'rain' || conditions.kind === 'snow' ? 0.35 + 0.65 * conditions.intensity : 0;
         // A grey veil for clouds, a milky frost for snow.
-        set.weather_haze = conditions.kind === 'cloudy' ? 0.22 * conditions.cloud : conditions.kind === 'snow' ? 0.12 : 0;
+        set.weather_haze = conditions.kind === 'cloudy' ? 0.22 * conditions.cloud : conditions.kind === 'snow' ? 0.04 : 0;
         if (conditions.kind === 'rain')
             scale.tint_strength = 0.6;
     }

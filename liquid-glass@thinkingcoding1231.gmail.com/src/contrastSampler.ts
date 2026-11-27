@@ -266,7 +266,7 @@ export interface GlassTone {
 }
 
 // About how much of the glass the frost in glass.frag covers, times the share of ice it mixes in.
-const FROST_MEAN_COVER = 0.3 * 0.55;
+const FROST_MEAN_COVER = 0.12 * 0.35;
 
 // The z of glass.frag's light direction, normalize(cos a, sin a, 0.38).
 const LIGHT_FACING = 0.38 / Math.sqrt(1 + 0.38 * 0.38);

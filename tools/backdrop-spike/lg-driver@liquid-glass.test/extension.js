@@ -23,7 +23,7 @@
 //              widgets, the glass clock and the launcher, on a photo wallpaper
 //              ($LG_DRV_WALLPAPER); LG_DRV_FEATURES picks parts (comma
 //              separated: morph, topbar, widgets, clock, launcher; default all;
-//              also morphtrace, qssub, clockshot, clockdepth (the clock behind the wallpaper; needs the models), clockkeys (the arrow keys while the clock is edited), clockedge (the clock pushed past the screen's edges), sky (the glass under the sun, the weather and an inward lens), media, guides, launcherpointer,
+//              also morphtrace, qssub, clockshot, clockdepth (the clock behind the wallpaper; needs the models), clockkeys (the arrow keys while the clock is edited), clockedge (the clock pushed past the screen's edges), sky (the glass under the sun, the weather and an inward lens), skytext (the top bar's adaptive text colour under each weather), media, guides, launcherpointer,
 //              launchercolor, iconstyle, iconglass, workspaces, fullshot, popupfreeze, redrawclip, prefshover, bannerintro, stalefreeze, dockgrow, dockhover, dockbar, nanrelay, notifstack (LG_DRV_LIGHT as for scale, LG_DRV_STACK notifications); fullshot to prefshover and the last three need LG_DTD_DIR; qsheight, the calendar matched
 //              to Quick Settings' height; qsflicker, the Quick Settings glass rect while adaptive colour samples;
 //              adaptiveoff, adaptive colour turned off and on while each surface is shown);
@@ -3947,6 +3947,53 @@ export default class LgDriver extends Extension {
       await sleep(500);
       await shot('sky-off', [m.x, m.y, m.width, m.height]);
       log('sky: finished');
+    }
+    if (parts.includes('skytext')) {
+      // The adaptive text colour of the top bar under each weather, over a bright wallpaper ($LG_DRV_WALLPAPER): how often it
+      // changes during $LG_DRV_SKY_WAIT ms each. The place is Kitakata and the hour 22:00 there.
+      settings.set_boolean('output-logs', true);
+      settings.set_string('top-bar-style', 'pill');
+      settings.set_boolean('top-bar-enable-adaptive-text-color', true);
+      settings.set_value('weather-place', new GLib.Variant('(sdd)', ['Kitakata', 37.65, 139.87]));
+      const {SkyGlass} = await this._lgModule('sky/skyGlass.js');
+      const lg = Extension.lookupByUUID(LG_UUID);
+      const sky = lg.stateObj?._skyGlass ?? lg._skyGlass;
+      const time = Date.UTC(2026, 10, 27, 13, 0);
+      SkyGlass.prototype._now = () => time;
+      await sleep(4000);
+      settings.set_boolean('sky-glass-enabled', true);
+      for (const kind of (GLib.getenv('LG_DRV_SKY_KINDS') ?? 'clear,cloudy,rain,snow').split(',')) {
+        settings.set_string('sky-glass-weather-source', kind);
+        log(`skytext: begin ${kind}`);
+        await sleep(Number(GLib.getenv('LG_DRV_SKY_WAIT') ?? 20000));
+        await shot(`skytext-${kind}`, [m.x, m.y, m.width, m.height]);
+        log(`skytext: end ${kind}`);
+      }
+      settings.set_boolean('sky-glass-enabled', false);
+    }
+    if (parts.includes('skydusk')) {
+      // The sky through an evening, a few minutes a second ($LG_DRV_SKY_KINDS, default snow): how often the top bar's
+      // text colour changes as the tint moves.
+      settings.set_boolean('output-logs', true);
+      settings.set_string('top-bar-style', 'pill');
+      settings.set_boolean('top-bar-enable-adaptive-text-color', true);
+      settings.set_value('weather-place', new GLib.Variant('(sdd)', ['Kitakata', 37.65, 139.87]));
+      const {SkyGlass} = await this._lgModule('sky/skyGlass.js');
+      const lg = Extension.lookupByUUID(LG_UUID);
+      const sky = lg.stateObj?._skyGlass ?? lg._skyGlass;
+      let time = Date.UTC(2026, 10, 27, 5, 0);
+      SkyGlass.prototype._now = () => time;
+      await sleep(4000);
+      settings.set_boolean('sky-glass-enabled', true);
+      for (const kind of (GLib.getenv('LG_DRV_SKY_KINDS') ?? 'snow').split(',')) {
+        settings.set_string('sky-glass-weather-source', kind);
+        log(`skydusk: begin ${kind}`);
+        for (time = Date.UTC(2026, 10, 27, 5, 0); time < Date.UTC(2026, 10, 27, 12, 0); time += 120000) {
+          sky._update();
+          await sleep(300);
+        }
+        log(`skydusk: end ${kind}`);
+      }
     }
     if (parts.includes('clockdepth')) {
       // The clock standing behind what is near in the wallpaper ($LG_DRV_WALLPAPER): before and after the
