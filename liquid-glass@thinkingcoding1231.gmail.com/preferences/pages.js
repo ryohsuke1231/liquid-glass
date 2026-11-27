@@ -646,6 +646,10 @@ function addSky(page, controls) {
     { title: 'Always rain', patch: { 'sky-glass-weather-source': 'rain' } },
     { title: 'Always snow', patch: { 'sky-glass-weather-source': 'snow' } },
   ], '', false));
+  const snowTint = controls.number(group, 'Snow white tint', ['sky-glass-snow-tint'], 0, 0.5, 0.01,
+    'How white the glass is made by frost', { slider: true });
+  details.add(snowTint, () => controls.settings.get_string('sky-glass-weather-source') === 'snow');
+  controls.watch(['sky-glass-weather-source'], () => details.refresh());
   details.add(controls.choice(group, 'Raindrop shape', [
     { title: 'Bead', patch: { 'sky-glass-drop-shape': 'bead' } },
     { title: 'Half sphere', patch: { 'sky-glass-drop-shape': 'half' } },

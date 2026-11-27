@@ -218,8 +218,8 @@ function _imageOf(pixbuf) {
     };
 }
 
-// About how much of the glass the frost in glass.frag covers, times the share of ice it mixes in.
-const FROST_MEAN_COVER = 0.07 * 0.35;
+// About how much of the glass the frost in glass.frag covers; the share of ice it mixes in is the frost_white uniform.
+const FROST_MEAN_COVER = 0.35;
 // The z of glass.frag's light direction, normalize(cos a, sin a, 0.38).
 const LIGHT_FACING = 0.38 / Math.sqrt(1 + 0.38 * 0.38);
 
@@ -239,7 +239,7 @@ export function glassToneOf(values) {
         light: (specular + sheen) * get('surface_light_enabled', 1),
         haze: get('weather_haze', 0),
         snow: get('weather_mode', 0) > 3.5,
-        frost: get('weather_mode', 0) > 3.5 ? FROST_MEAN_COVER : 0,
+        frost: get('weather_mode', 0) > 3.5 ? FROST_MEAN_COVER * get('frost_white', 0) : 0,
     };
 }
 

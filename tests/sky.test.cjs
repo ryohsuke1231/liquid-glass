@@ -103,3 +103,14 @@ test('rain clears the glass, cloud blurs it more, and each drop shape has its co
   assert.ok(angle('bead') > 90 && angle('half') === 90 && angle('shallow') < 90);
   assert.equal(angle(undefined), angle('bead'));
 });
+
+test('snow\'s white tint follows the setting, and only snow sets it', () => {
+  const sun = { altitude: 30, azimuth: 180 };
+  const on = { sunlight: false, tint: false, weather: true };
+  const snow = tint => look.lookFor(sun, 35, look.conditionsOf('snow'), { ...on, snowTint: tint }).set;
+  assert.equal(snow(0.2).frost_white, 0.2);
+  assert.ok(snow(0.2).weather_haze > snow(0.05).weather_haze);
+  assert.equal(snow(0).frost_white, 0);
+  assert.equal(look.lookFor(sun, 35, look.conditionsOf('snow'), on).set.frost_white, look.DEFAULT_SNOW_TINT);
+  assert.ok(!('frost_white' in look.lookFor(sun, 35, look.conditionsOf('rain'), on).set));
+});

@@ -224,6 +224,8 @@ Their right-click menu just appears; under **Appearance → Desktop widgets** it
 
 The sun and the sky's colour are worked out on your computer from the place and the time. The place is the one set for the weather widget, or else the location set in GNOME Weather. The weather comes from [Open-Meteo](https://open-meteo.com/), which is sent the place's coordinates every half hour; pick a weather yourself (**Weather** → Always clear, cloudy, rain or snow) and nothing is sent.
 
+With **Weather** set to snow, a **Snow white tint** slider appears under it, for how white the frost makes the glass (0.07 by default).
+
 **Lens** (Rendering page) turns the glass's edge lens inward, so the edge dips instead of bulging and bends the backdrop outwards.
 
 ### Launcher

@@ -47,6 +47,8 @@ uniform float light_angle_deg;
 uniform float lens_flip;
 // The weather's surface: 2 cloudy, 3 rain, 4 snow; 0 and 1 leave the glass as it is.
 uniform float weather_mode;
+// How white frost makes the glass, 0 to 1 of the ice colour mixed in where it covers.
+uniform float frost_white;
 // The contact angle (degrees) of the water drop the glass is under rain: past 90 it is a bead, narrower where it touches
 // than at its widest. Unset (0) is the default bead.
 uniform float drop_contact_deg;
@@ -1337,7 +1339,7 @@ void main() {
     baseColor = applyHaze(baseColor);
     if (weather_mode > 3.5) {
         vec3 ice = vec3(0.90, 0.95, 1.0);
-        baseColor = mix(baseColor, ice, frostCover * 0.07);
+        baseColor = mix(baseColor, ice, frostCover * frost_white);
         baseColor += ice * frostVein * 0.4;
     }
 

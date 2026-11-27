@@ -76,6 +76,10 @@ export function lightAngle(sun: SunPosition, lat: number): number {
   return (degrees + 360) % 360;
 }
 
+// Snow's white tint when none is chosen, and how much of it the haze over the glass adds.
+export const DEFAULT_SNOW_TINT = 0.07;
+const HAZE_PER_WHITE = 0.36;
+
 export type DropShape = 'bead' | 'half' | 'shallow';
 
 export const DROP_SHAPES: readonly DropShape[] = ['bead', 'half', 'shallow'];
@@ -88,6 +92,8 @@ export interface LookOptions {
   tint: boolean;
   weather: boolean;
   dropShape?: DropShape;
+  // How white the frost makes the glass under snow.
+  snowTint?: number;
 }
 
 // How the weather changes the surface: factors on the user's own settings, so a
@@ -130,7 +136,9 @@ export function lookFor(sun: SunPosition, lat: number, conditions: Conditions, o
     set.weather_mode = conditions.kind === 'rain' ? 3 : conditions.kind === 'snow' ? 4 : conditions.kind === 'cloudy' ? 2 : 1;
     set.weather_amount = conditions.kind === 'rain' || conditions.kind === 'snow' ? 0.35 + 0.65 * conditions.intensity : 0;
     // A grey veil for clouds, a milky frost for snow.
-    set.weather_haze = conditions.kind === 'cloudy' ? 0.22 * conditions.cloud : conditions.kind === 'snow' ? 0.025 : 0;
+    const white = options.snowTint ?? DEFAULT_SNOW_TINT;
+    set.weather_haze = conditions.kind === 'cloudy' ? 0.22 * conditions.cloud : conditions.kind === 'snow' ? white * HAZE_PER_WHITE : 0;
+    if (conditions.kind === 'snow') set.frost_white = white;
     if (conditions.kind === 'rain') {
       scale.tint_strength = 0.6;
       set.drop_contact_deg = CONTACT_ANGLE[options.dropShape ?? 'bead'];
