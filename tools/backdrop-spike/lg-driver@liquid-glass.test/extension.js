@@ -3995,6 +3995,27 @@ export default class LgDriver extends Extension {
         log(`skydusk: end ${kind}`);
       }
     }
+    if (parts.includes('skymenu')) {
+      // The calendar menu opened under each weather ($LG_DRV_SKY_KINDS, default snow): its text colours, over a bright wallpaper.
+      settings.set_boolean('output-logs', true);
+      settings.set_value('weather-place', new GLib.Variant('(sdd)', ['Kitakata', 37.65, 139.87]));
+      const {SkyGlass} = await this._lgModule('sky/skyGlass.js');
+      SkyGlass.prototype._now = () => Date.UTC(2026, 10, 27, 13, 0);
+      await sleep(4000);
+      settings.set_boolean('sky-glass-enabled', true);
+      const menu = Main.panel.statusArea.dateMenu.menu;
+      for (const kind of (GLib.getenv('LG_DRV_SKY_KINDS') ?? 'snow').split(',')) {
+        settings.set_string('sky-glass-weather-source', kind);
+        await sleep(2000);
+        log(`skymenu: open ${kind}`);
+        menu.open(true);
+        await sleep(Number(GLib.getenv('LG_DRV_SKY_WAIT') ?? 8000));
+        await shot(`skymenu-${kind}`, [m.x, m.y, m.width, m.height]);
+        menu.close(false);
+        log(`skymenu: closed ${kind}`);
+        await sleep(2000);
+      }
+    }
     if (parts.includes('clockdepth')) {
       // The clock standing behind what is near in the wallpaper ($LG_DRV_WALLPAPER): before and after the
       // analysis, at each of $LG_DRV_CLOCK_AT ("x:y;x:y", its center as fractions of the work area).
