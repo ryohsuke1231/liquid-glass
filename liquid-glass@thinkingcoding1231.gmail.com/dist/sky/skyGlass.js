@@ -10,9 +10,7 @@ const UPDATE_S = 60;
 const WEATHER_REFRESH_S = 30 * 60;
 const CONTACT = 'https://github.com/ryohsuke1231/liquid-glass';
 const USER_AGENT = `Liquid Glass GNOME Shell extension (${CONTACT})`;
-const KEYS = ['sky-glass-enabled', 'sky-glass-sunlight', 'sky-glass-tint', 'sky-glass-weather', 'sky-glass-weather-source', 'sky-glass-drop-shape', 'sky-glass-snow-tint', 'sky-glass-cloud-grey',
-    'sky-glass-drop-dome', 'sky-glass-drop-roundness',
-    'sky-glass-drop-count', 'sky-glass-drop-size'];
+const KEYS = ['sky-glass-enabled', 'sky-glass-sunlight', 'sky-glass-tint', 'sky-glass-weather', 'sky-glass-weather-source', 'sky-glass-drop-shape', 'sky-glass-snow-tint', 'sky-glass-cloud-grey'];
 
 /**
  * Makes the glass of the whole shell follow the sky outside: the rim light
@@ -118,9 +116,7 @@ export class SkyGlass {
         const sun = place ? sunPosition(this._now(), place.lat, place.lon) : { altitude: 45, azimuth: 180 };
         const shape = s.get_string('sky-glass-drop-shape');
         const dropShape = DROP_SHAPES.includes(shape) ? shape : 'bead';
-        skyLookStore.set(lookFor(sun, place?.lat ?? 0, conditions, { sunlight, tint, weather, dropShape, snowTint: s.get_double('sky-glass-snow-tint'), cloudGrey: s.get_double('sky-glass-cloud-grey'),
-            dropDome: s.get_double('sky-glass-drop-dome'), dropRoundness: s.get_double('sky-glass-drop-roundness'),
-            dropCount: s.get_double('sky-glass-drop-count'), dropSize: s.get_double('sky-glass-drop-size') }));
+        skyLookStore.set(lookFor(sun, place?.lat ?? 0, conditions, { sunlight, tint, weather, dropShape, snowTint: s.get_double('sky-glass-snow-tint'), cloudGrey: s.get_double('sky-glass-cloud-grey') }));
         if (this._logger.enabled) {
             this._logger.log(`[Liquid Glass] Sky: sun ${sun.altitude.toFixed(1)} deg up at ${sun.azimuth.toFixed(0)} deg, ` +
                 `light from ${lightAngle(sun, place?.lat ?? 0).toFixed(0)} deg, ${conditions.kind}, cloud ${conditions.cloud.toFixed(2)}`);

@@ -1171,30 +1171,6 @@
       <summary>Grey of the glass under cloud</summary>
       <description>How strongly cloud greys, veils and blurs the glass. 0 is the glass as with the weather off. Shown in the preferences while the weather is set to cloudy.</description>
     </key>
-    <key name="sky-glass-drop-dome" type="d">
-      <range min="0.0" max="1.5"/>
-      <default>0.5</default>
-      <summary>Height of the dome the glass swells into under rain (for tuning)</summary>
-      <description>How high the water rises over the whole glass, as a share of its shorter half-size. 0 leaves the edge alone.</description>
-    </key>
-    <key name="sky-glass-drop-roundness" type="d">
-      <range min="2.0" max="10.0"/>
-      <default>4.0</default>
-      <summary>Squareness of the dome under rain (for tuning)</summary>
-      <description>The exponent of the shape the dome's rings follow: 2 is an ellipse, higher is nearer the glass's own rectangle.</description>
-    </key>
-    <key name="sky-glass-drop-count" type="d">
-      <range min="0.0" max="12.0"/>
-      <default>3.0</default>
-      <summary>Drops on the glass under rain (for tuning)</summary>
-      <description>How many drops of water sit on the glass, per 10,000 square pixels. 0 leaves the glass clear.</description>
-    </key>
-    <key name="sky-glass-drop-size" type="d">
-      <range min="0.5" max="2.5"/>
-      <default>1.0</default>
-      <summary>Size of the drops on the glass under rain (for tuning)</summary>
-      <description>How large the drops are, relative to the default.</description>
-    </key>
     <key name="sky-glass-drop-shape" type="s">
       <choices>
         <choice value="bead"/>

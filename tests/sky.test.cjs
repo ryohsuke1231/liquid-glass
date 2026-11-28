@@ -142,14 +142,3 @@ test('the cloud grey slider goes from the weather off, through the design, to gr
   assert.ok(look.lookFor(sun, 35, look.conditionsOf('cloudy'), { sunlight: false, tint: true, weather: true }).scale.saturation === designed.scale.saturation);
 });
 
-test('the rain\'s dome follows the settings, and only rain sets it', () => {
-  const sun = { altitude: 30, azimuth: 180 };
-  const on = { sunlight: false, tint: false, weather: true };
-  const rain = look.lookFor(sun, 35, look.conditionsOf('rain'), { ...on, dropDome: 0.9, dropRoundness: 6 }).set;
-  assert.equal(rain.drop_dome, 0.9);
-  assert.equal(rain.drop_dome_n, 6);
-  assert.equal(rain.drop_count, 3);
-  assert.equal(look.lookFor(sun, 35, look.conditionsOf('rain'), { ...on, dropCount: 7, dropSize: 1.5 }).set.drop_count, 7);
-  assert.equal(look.lookFor(sun, 35, look.conditionsOf('rain'), on).set.drop_dome, 0.5);
-  assert.ok(!('drop_dome' in look.lookFor(sun, 35, look.conditionsOf('snow'), on).set));
-});

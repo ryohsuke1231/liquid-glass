@@ -47,13 +47,6 @@ uniform float light_angle_deg;
 uniform float lens_flip;
 // The weather's surface: 2 cloudy, 3 rain, 4 snow; 0 and 1 leave the glass as it is.
 uniform float weather_mode;
-// The dome the glass swells into under rain: its height as a share of the glass's shorter half-size, and the exponent of
-// the rings it follows (unset: the defaults).
-uniform float drop_dome;
-uniform float drop_dome_n;
-// The drops on the glass under rain: how many per 10,000 square pixels, and their size relative to the default.
-uniform float drop_count;
-uniform float drop_size;
 // How white frost makes the glass, 0 to 1 of the ice colour mixed in where it covers.
 uniform float frost_white;
 // The contact angle (degrees) of the water drop the glass is under rain: past 90 it is a bead, narrower where it touches
@@ -879,6 +872,12 @@ vec3 applySCB(vec3 color, float b, float c, float s) {
 #define WATER_ETA 0.7519
 // How far behind the drop's base the picture is taken from, in sphere radii.
 #define DROP_BACK 1.5
+// The dome the glass swells into under rain: its height as a share of the glass's shorter half-size, and the exponent of
+// the rings it follows.
+#define DOME_HEIGHT 0.3
+#define DOME_N 3.0
+// Drops sitting on the glass, per 10,000 square pixels.
+#define DROP_DENSITY 3.0
 
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -1256,15 +1255,17 @@ void main() {
                                  sdGlass(local_pos + sdStep.yx, box_size, corner) - sdGlass(local_pos - sdStep.yx, box_size, corner));
         dropInward = -normalize(sdGrad + vec2(1.0e-5));
         // The distance from the drop's middle, along the way in: 0 at the top, the reach at the edge.
-        dropRho = dropReach - clamp(-d, 0.0, dropReach);
+        // It eases in, so that the stretching starts gently well inside the edge and not at a line.
+        float rimT = 1.0 - clamp(-d / dropReach, 0.0, 1.0);
+        dropRho = dropReach * rimT * rimT * (3.0 - 2.0 * rimT);
         // Over the whole glass the water also swells as a low dome, so it is round all through and not only at the
         // edge. The dome is a paraboloid over the squircle |x/a|^4 + |y/b|^4 = 1 of the glass's box, which, unlike the
         // distance field, has no crease anywhere. domeOut is how steeply it falls away outwards.
         vec2 boxUnit = local_pos / box_size;
         vec2 au = max(abs(boxUnit), vec2(1.0e-3));
-        float domeN = drop_dome_n > 1.0 ? drop_dome_n : 4.0;
+        float domeN = DOME_N;
         float squircle = pow(pow(au.x, domeN) + pow(au.y, domeN), 1.0 / domeN);
-        float domeH = (drop_dome_n > 1.0 ? drop_dome : 0.5) * min(box_size.x, box_size.y);
+        float domeH = DOME_HEIGHT * min(box_size.x, box_size.y);
         float gc = min(squircle, 1.1);
         domeOut = 2.0 * domeH * gc * pow(au, vec2(domeN - 1.0)) * sign(boxUnit) / box_size / pow(squircle, domeN - 1.0);
         domeZ = domeH * max(1.0 - gc * gc, 0.0);
@@ -1302,6 +1303,7 @@ void main() {
     // the crystals scatter it.
     float dropCover = 0.0;
     float dropGlint = 0.0;
+    float beadShade = 0.0;
     float frostCover = 0.0;
     float frostVein = 0.0;
     float iceLight = 0.0;
@@ -1333,8 +1335,8 @@ void main() {
             // Beads on the glass, each refracting for itself.
             vec2 beadSlope;
             float beadDepth, beadCover;
-            waterDrops(local_pos, clamp(drop_count * (DROP_CELL * DROP_CELL * 0.5e-4), 0.0, 1.0),
-                       drop_size > 0.0 ? drop_size : 1.0, beadSlope, beadDepth, beadCover);
+            waterDrops(local_pos, clamp(DROP_DENSITY * (DROP_CELL * DROP_CELL * 0.5e-4), 0.0, 1.0),
+                       1.0, beadSlope, beadDepth, beadCover);
             if (beadCover > 0.0) {
                 vec3 beadN = normalize(vec3(beadSlope, 1.0));
                 if (lens_flip > 0.5) beadN.xy = -beadN.xy;
@@ -1343,7 +1345,14 @@ void main() {
                 dispPx = clamp(local_pos + dispPx, -box_size * 0.97, box_size * 0.97) - local_pos;
                 // A small bright spot on the side of each bead that faces the light.
                 vec3 half3 = normalize(vec3(vec2(cos(lightAngleRad), -sin(lightAngleRad)) * 0.5, 1.0));
-                dropGlint = pow(max(dot(normalize(vec3(beadSlope, 1.0)), half3), 0.0), 70.0) * 0.5 * beadCover;
+                // Each drop is lit on its own, so it can be seen against a plain backdrop: bright on the side toward the
+                // light, darker on the far side, and a bright ring at the rim where the water leans over.
+                vec3 lit = normalize(vec3(vec2(cos(lightAngleRad), -sin(lightAngleRad)) * 0.8, 1.0));
+                vec3 beadLitN = normalize(vec3(beadSlope, 1.0));
+                float tilt = 1.0 - beadLitN.z;
+                beadShade = ((dot(beadLitN, lit) - lit.z) * 0.45) * beadCover;
+                dropGlint += pow(tilt, 2.0) * 0.35 * beadCover;
+                dropGlint += pow(max(dot(normalize(vec3(beadSlope, 1.0)), half3), 0.0), 70.0) * 0.5 * beadCover;
             }
 #endif
             dropCover = insideMask;
@@ -1422,6 +1431,7 @@ void main() {
     // once, and applying it twice darkens the antialiased edge.
     vec3 baseColor = insideBaseColor;
     baseColor = applyHaze(baseColor);
+    baseColor *= 1.0 + beadShade;
     if (weather_mode > 3.5) {
         vec3 ice = vec3(0.90, 0.95, 1.0);
         baseColor = mix(baseColor, ice, frostCover * frost_white);
