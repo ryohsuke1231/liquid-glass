@@ -106,7 +106,7 @@ const SURFACE: Record<WeatherKind, Record<string, number>> = {
 };
 
 // How much the weather blurs the backdrop: not much through rain, as the drop is clear water, and more under cloud.
-const BLUR: Record<WeatherKind, number> = { clear: 1, cloudy: 1.6, rain: 0.15, snow: 1 };
+const BLUR: Record<WeatherKind, number> = { clear: 1, cloudy: 1.6, rain: 0, snow: 1 };
 
 /** What the glass looks like with the sun at `sun`, under `conditions`, at `lat`. */
 export function lookFor(sun: SunPosition, lat: number, conditions: Conditions, options: LookOptions): Look {
@@ -115,14 +115,18 @@ export function lookFor(sun: SunPosition, lat: number, conditions: Conditions, o
   if (options.sunlight) {
     set.light_angle_deg = lightAngle(sun, lat);
   }
+  // How much of snow's whitening is wanted, 0 (none: as with the weather off) to 1 (the default amount, or more).
+  const snowShare = Math.min(Math.max((options.snowTint ?? DEFAULT_SNOW_TINT) / DEFAULT_SNOW_TINT, 0), 1);
   if (options.tint) {
     if (options.weather) {
       const [r, g, b] = tintSky(sun.altitude, conditions.cloud);
-      set.tint_r = r;
-      set.tint_g = g;
-      set.tint_b = b;
-      // The tint is the sky's: the user's own strength does not apply. Snow's is lighter, as it is whitened already.
-      set.tint_strength = conditions.kind === 'snow' ? 0.2 : 0.3;
+      // The tint is the sky's: the user's own strength does not apply. Snow's is lighter, as it is whitened already,
+      // and goes over to the plain white tint of the weather being off as the white tint slider goes to 0.
+      const share = conditions.kind === 'snow' ? snowShare : 1;
+      set.tint_r = 1 + (r - 1) * share;
+      set.tint_g = 1 + (g - 1) * share;
+      set.tint_b = 1 + (b - 1) * share;
+      set.tint_strength = conditions.kind === 'snow' ? 0.1 + 0.1 * snowShare : 0.3;
     } else {
       // Without the weather the glass takes a plain white tint.
       set.tint_r = set.tint_g = set.tint_b = 1;
@@ -131,6 +135,12 @@ export function lookFor(sun: SunPosition, lat: number, conditions: Conditions, o
   }
   if (options.weather) {
     Object.assign(scale, SURFACE[conditions.kind]);
+    if (conditions.kind === 'snow') {
+      // The brighter, greyer surface of snow fades out with the white tint, to the user's own at 0.
+      for (const key of Object.keys(scale)) {
+        if (key in SURFACE.snow) scale[key] = 1 + (scale[key] - 1) * snowShare;
+      }
+    }
     const blur = BLUR[conditions.kind];
     if (blur !== 1) scale.blur_radius = blur;
     set.weather_mode = conditions.kind === 'rain' ? 3 : conditions.kind === 'snow' ? 4 : conditions.kind === 'cloudy' ? 2 : 1;

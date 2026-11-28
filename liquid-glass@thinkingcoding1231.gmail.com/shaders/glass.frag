@@ -871,6 +871,8 @@ vec3 applySCB(vec3 color, float b, float c, float s) {
 #define WATER_ETA 0.7519
 // How far behind the drop's base the picture is taken from, in sphere radii.
 #define DROP_BACK 1.5
+// The dome over the whole glass, as a share of its shorter half-size.
+#define DROP_DOME 0.5
 
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -1184,12 +1186,16 @@ void main() {
     float dropReach = 1.0;
     vec2 dropInward = vec2(0.0);
     float dropRho = 0.0;
+    vec2 domeOut = vec2(0.0);
+    float domeZ = 0.0;
     if (weather_mode > 2.5 && weather_mode < 3.5) {
 #ifdef LG_SHAPE_TEXTURE
         // Digits have their own lens, softened so that it turns smoothly where strokes meet (the middle of a
         // stroke is a crease of the distance field); water simply bends more.
         dropReach = max(shape_band, 1.0);
-        gradH *= 2.2;
+        gradH *= 1.5;
+        // A steep rim would smear the picture over the stroke; the tilt stops at about 45 degrees.
+        gradH *= min(1.0, 1.0 / max(length(gradH), 1.0e-3));
 #else
         dropReach = max(min(min(box_size.x, box_size.y), corner_radius * 0.9), 1.0);
         vec2 sdStep = vec2(1.0, 0.0);
@@ -1198,6 +1204,16 @@ void main() {
         dropInward = -normalize(sdGrad + vec2(1.0e-5));
         // The distance from the drop's middle, along the way in: 0 at the top, the reach at the edge.
         dropRho = dropReach - clamp(-d, 0.0, dropReach);
+        // Over the whole glass the water also swells as a low dome, so it is round all through and not only at the
+        // edge. The dome is a paraboloid over the squircle |x/a|^4 + |y/b|^4 = 1 of the glass's box, which, unlike the
+        // distance field, has no crease anywhere. domeOut is how steeply it falls away outwards.
+        vec2 boxUnit = local_pos / box_size;
+        vec2 au = max(abs(boxUnit), vec2(1.0e-3));
+        float squircle = pow(pow(au.x, 4.0) + pow(au.y, 4.0), 0.25);
+        float domeH = DROP_DOME * min(box_size.x, box_size.y);
+        float gc = min(squircle, 1.1);
+        domeOut = 2.0 * domeH * gc * pow(au, vec2(3.0)) * sign(boxUnit) / box_size / pow(squircle, 3.0);
+        domeZ = domeH * max(1.0 - gc * gc, 0.0);
 #endif
     }
 
@@ -1238,8 +1254,8 @@ void main() {
         if (weather_mode < 3.5) {
 #ifdef LG_SHAPE_TEXTURE
             vec3 bent = refract(vec3(0.0, 0.0, -1.0), normal, WATER_ETA);
-            dispPx = bent.xy / max(-bent.z, 0.15) * (dropReach * 0.7);
-            dispPx *= min(1.0, 1.6 * dropReach / max(length(dispPx), 1.0e-3));
+            dispPx = bent.xy / max(-bent.z, 0.15) * (dropReach * 0.6);
+            dispPx *= min(1.0, dropReach / max(length(dispPx), 1.0e-3));
 #else
             float contact = radians(drop_contact_deg > 1.0 ? drop_contact_deg : 125.0);
             float sinContact = sin(contact);
@@ -1250,16 +1266,15 @@ void main() {
             float sphereZ = sqrt(max(sphereR * sphereR - rho * rho, 1.0e-4));
             float surfaceZ = max(-sphereR * cos(contact) + sphereZ, 0.0);
             vec2 outward = -dropInward;
-            vec3 dropN = normalize(vec3(outward * rho, sphereZ));
+            vec3 dropN = vec3(outward * rho, sphereZ) / sphereR;
+            // The edge's tilt and the dome's add as slopes.
+            dropN = normalize(vec3(dropN.xy + domeOut * dropN.z, dropN.z));
             if (lens_flip > 0.5) dropN.xy = -dropN.xy;
             vec3 bent = refract(vec3(0.0, 0.0, -1.0), dropN, WATER_ETA);
-            vec2 lateral = bent.xy / max(-bent.z, 0.12) * (surfaceZ + DROP_BACK * sphereR);
-            // The ray lands on the glass behind the drop. Past the face the drop touches the glass by it would
-            // have met the drop's lower side, so it stops at the face's edge.
-            float faceR = contact < 1.5708 ? dropReach : sphereR * sinContact;
-            vec2 landing = outward * rho + lateral;
-            landing *= min(1.0, faceR / max(length(landing), 1.0e-3));
-            dispPx = landing - outward * rho;
+            vec2 lateral = bent.xy / max(-bent.z, 0.12) * (surfaceZ + domeZ + DROP_BACK * sphereR);
+            // The picture is taken from behind the glass, so the ray is stopped at the glass's own edge.
+            vec2 landing = clamp(local_pos + lateral, -box_size * 0.97, box_size * 0.97);
+            dispPx = landing - local_pos;
 #endif
             dropCover = insideMask;
         } else {
@@ -1340,7 +1355,7 @@ void main() {
     if (weather_mode > 3.5) {
         vec3 ice = vec3(0.90, 0.95, 1.0);
         baseColor = mix(baseColor, ice, frostCover * frost_white);
-        baseColor += ice * frostVein * 0.4;
+        baseColor += ice * frostVein * (0.15 + 0.25 * clamp(frost_white / 0.07, 0.0, 1.0));
     }
 
     // Inner shadow: darkest at the edge, gone ao_radius px inward. It is

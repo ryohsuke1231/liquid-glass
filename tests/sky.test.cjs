@@ -114,3 +114,14 @@ test('snow\'s white tint follows the setting, and only snow sets it', () => {
   assert.equal(look.lookFor(sun, 35, look.conditionsOf('snow'), on).set.frost_white, look.DEFAULT_SNOW_TINT);
   assert.ok(!('frost_white' in look.lookFor(sun, 35, look.conditionsOf('rain'), on).set));
 });
+
+test('with the snow white tint at 0 the glass is as with the weather off', () => {
+  const sun = { altitude: 30, azimuth: 180 };
+  const snow = look.lookFor(sun, 35, look.conditionsOf('snow'), { sunlight: false, tint: true, weather: true, snowTint: 0 });
+  assert.deepEqual([snow.set.tint_r, snow.set.tint_g, snow.set.tint_b, snow.set.tint_strength], [1, 1, 1, 0.1]);
+  assert.equal(snow.scale.brightness, 1);
+  assert.equal(snow.scale.saturation, 1);
+  assert.equal(snow.scale.contrast, 1);
+  const normal = look.lookFor(sun, 35, look.conditionsOf('snow'), { sunlight: false, tint: true, weather: true });
+  assert.ok(normal.scale.brightness > 1 && normal.scale.saturation < 1);
+});
