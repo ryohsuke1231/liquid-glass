@@ -99,6 +99,9 @@ export interface LookOptions {
   snowTint?: number;
   // How grey the cloud makes the glass, 0 to 1.
   cloudGrey?: number;
+  // The rain's dome over the whole glass: its height and the exponent of its rings.
+  dropDome?: number;
+  dropRoundness?: number;
 }
 
 // How the weather changes the surface: factors on the user's own settings, so a
@@ -161,6 +164,8 @@ export function lookFor(sun: SunPosition, lat: number, conditions: Conditions, o
     if (conditions.kind === 'rain') {
       scale.tint_strength = 0.6;
       set.drop_contact_deg = CONTACT_ANGLE[options.dropShape ?? 'bead'];
+      set.drop_dome = options.dropDome ?? 0.5;
+      set.drop_dome_n = options.dropRoundness ?? 4;
     }
   }
   return { set, scale };

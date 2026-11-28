@@ -47,6 +47,10 @@ uniform float light_angle_deg;
 uniform float lens_flip;
 // The weather's surface: 2 cloudy, 3 rain, 4 snow; 0 and 1 leave the glass as it is.
 uniform float weather_mode;
+// The dome the glass swells into under rain: its height as a share of the glass's shorter half-size, and the exponent of
+// the rings it follows (unset: the defaults).
+uniform float drop_dome;
+uniform float drop_dome_n;
 // How white frost makes the glass, 0 to 1 of the ice colour mixed in where it covers.
 uniform float frost_white;
 // The contact angle (degrees) of the water drop the glass is under rain: past 90 it is a bead, narrower where it touches
@@ -872,8 +876,6 @@ vec3 applySCB(vec3 color, float b, float c, float s) {
 #define WATER_ETA 0.7519
 // How far behind the drop's base the picture is taken from, in sphere radii.
 #define DROP_BACK 1.5
-// The dome over the whole glass, as a share of its shorter half-size.
-#define DROP_DOME 0.5
 
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -1211,10 +1213,11 @@ void main() {
         // distance field, has no crease anywhere. domeOut is how steeply it falls away outwards.
         vec2 boxUnit = local_pos / box_size;
         vec2 au = max(abs(boxUnit), vec2(1.0e-3));
-        float squircle = pow(pow(au.x, 4.0) + pow(au.y, 4.0), 0.25);
-        float domeH = DROP_DOME * min(box_size.x, box_size.y);
+        float domeN = drop_dome_n > 1.0 ? drop_dome_n : 4.0;
+        float squircle = pow(pow(au.x, domeN) + pow(au.y, domeN), 1.0 / domeN);
+        float domeH = (drop_dome_n > 1.0 ? drop_dome : 0.5) * min(box_size.x, box_size.y);
         float gc = min(squircle, 1.1);
-        domeOut = 2.0 * domeH * gc * pow(au, vec2(3.0)) * sign(boxUnit) / box_size / pow(squircle, 3.0);
+        domeOut = 2.0 * domeH * gc * pow(au, vec2(domeN - 1.0)) * sign(boxUnit) / box_size / pow(squircle, domeN - 1.0);
         domeZ = domeH * max(1.0 - gc * gc, 0.0);
 #endif
     }

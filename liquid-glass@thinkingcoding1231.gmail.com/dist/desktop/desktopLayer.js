@@ -1,4 +1,5 @@
 import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
@@ -13,6 +14,9 @@ import { UIManager } from '../uiManager.js';
 import { WeatherWidget, EventsWidget, MediaWidget } from './widgets.js';
 import { parseAnchors, parsePositions, placeAtFraction, fractionOf, sanitizeAnchor, stackAt, stackColumns, snapMove, keyEditRect, placeBeside, resizeRect } from './placement.js';
 import { GlassClock } from './clock.js';
+// How long (ms) after the wallpaper's settings change the glass takes new copies of what is behind it, for the new
+// picture to load and fade in.
+const WALLPAPER_SETTLE_MS = 4000;
 export const WIDGET_IDS = ['weather', 'events', 'media'];
 const ANCHOR_NAMES = [
     ['top-left', 'Top Left'], ['top-right', 'Top Right'], ['bottom-left', 'Bottom Left'], ['bottom-right', 'Bottom Right'],
@@ -35,6 +39,9 @@ export class DesktopLayer {
     _container = null;
     _items = new Map();
     _settingsIds = [];
+    // The wallpaper's settings: the glass under a window has to take the new picture.
+    _background = new Gio.Settings({ schema_id: 'org.gnome.desktop.background' });
+    _backgroundIds = [];
     _signals = [];
     _frameSyncId = 0;
     _frameSignalId = 0;
@@ -65,6 +72,12 @@ export class DesktopLayer {
         for (const key of ['desktop-widgets-position', 'glass-clock-position', 'desktop-item-positions', 'desktop-widget-anchors'])
             watch(key, () => this._queueLayout());
         watch('desktop-items-first-workspace-only', () => this._syncWorkspace());
+        // The picture loads and fades in over a second or so after the setting changes.
+        for (const key of ['picture-uri', 'picture-uri-dark', 'picture-options', 'primary-color', 'secondary-color', 'color-shading-type'])
+            this._backgroundIds.push(this._background.connect(`changed::${key}`, () => {
+                for (const item of this._items.values())
+                    item.refreshBackdrop(WALLPAPER_SETTLE_MS);
+            }));
         this._sync();
     }
 
@@ -411,6 +424,9 @@ export class DesktopLayer {
         for (const id of this._settingsIds)
             this._settings.disconnect(id);
         this._settingsIds = [];
+        for (const id of this._backgroundIds)
+            this._background.disconnect(id);
+        this._backgroundIds = [];
         this._edit?.end();
         for (const item of this._items.values())
             item.destroy();

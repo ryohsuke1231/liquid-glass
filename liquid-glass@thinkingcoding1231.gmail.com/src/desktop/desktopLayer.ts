@@ -20,6 +20,10 @@ import {
 } from './placement.js';
 import { GlassClock } from './clock.js';
 
+// How long (ms) after the wallpaper's settings change the glass takes new copies of what is behind it, for the new
+// picture to load and fade in.
+const WALLPAPER_SETTLE_MS = 4000;
+
 export const WIDGET_IDS = ['weather', 'events', 'media'] as const;
 
 // The fields of the workspace switch animation's groups that the shell's typings leave out. Each workspace group
@@ -46,6 +50,9 @@ export class DesktopLayer {
   private _container: St.Widget | null = null;
   private _items = new Map<string, DesktopItem>();
   private _settingsIds: number[] = [];
+  // The wallpaper's settings: the glass under a window has to take the new picture.
+  private _background = new Gio.Settings({ schema_id: 'org.gnome.desktop.background' });
+  private _backgroundIds: number[] = [];
   private _signals: { target: any, id: number }[] = [];
   private _frameSyncId = 0;
   private _frameSignalId = 0;
@@ -73,6 +80,11 @@ export class DesktopLayer {
     for (const key of ['desktop-widgets-position', 'glass-clock-position', 'desktop-item-positions', 'desktop-widget-anchors'])
       watch(key, () => this._queueLayout());
     watch('desktop-items-first-workspace-only', () => this._syncWorkspace());
+    // The picture loads and fades in over a second or so after the setting changes.
+    for (const key of ['picture-uri', 'picture-uri-dark', 'picture-options', 'primary-color', 'secondary-color', 'color-shading-type'])
+      this._backgroundIds.push(this._background.connect(`changed::${key}`, () => {
+        for (const item of this._items.values()) item.refreshBackdrop(WALLPAPER_SETTLE_MS);
+      }));
     this._sync();
   }
 
@@ -391,6 +403,8 @@ export class DesktopLayer {
   cleanup(): void {
     for (const id of this._settingsIds) this._settings.disconnect(id);
     this._settingsIds = [];
+    for (const id of this._backgroundIds) this._background.disconnect(id);
+    this._backgroundIds = [];
     this._edit?.end();
     for (const item of this._items.values()) item.destroy();
     this._items.clear();

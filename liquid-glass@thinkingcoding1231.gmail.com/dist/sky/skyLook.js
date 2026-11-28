@@ -130,6 +130,8 @@ export function lookFor(sun, lat, conditions, options) {
         if (conditions.kind === 'rain') {
             scale.tint_strength = 0.6;
             set.drop_contact_deg = CONTACT_ANGLE[options.dropShape ?? 'bead'];
+            set.drop_dome = options.dropDome ?? 0.5;
+            set.drop_dome_n = options.dropRoundness ?? 4;
         }
     }
     return { set, scale };

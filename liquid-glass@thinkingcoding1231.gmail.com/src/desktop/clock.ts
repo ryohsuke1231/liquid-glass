@@ -380,6 +380,10 @@ export class GlassClock implements DesktopItem {
     this._bounds = [x0, y0, Math.max(x1 - x0, 1), Math.max(y1 - y0, 1)];
   }
 
+  refreshBackdrop(ms: number): void {
+    this._glass.keepFresh(ms);
+  }
+
   size(): [number, number] {
     return this._size;
   }

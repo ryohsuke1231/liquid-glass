@@ -51,6 +51,8 @@ export interface DesktopItem {
   // The part of the actor that shows, [x, y, width, height] in its own
   // coordinates: the edit frame goes round it.
   bounds(): [number, number, number, number];
+  // Takes the backdrop again for the next `ms` ms even under a window, for when the wallpaper changes.
+  refreshBackdrop(ms: number): void;
   // Every frame. True when the size or `shown` changed, so the stack is laid out again.
   sync(): boolean;
   destroy(): void;
@@ -176,6 +178,10 @@ export abstract class GlassCard implements DesktopItem {
 
   bounds(): [number, number, number, number] {
     return [0, 0, ...this.size()];
+  }
+
+  refreshBackdrop(ms: number): void {
+    this.glass.keepFresh(ms);
   }
 
   sync(): boolean {

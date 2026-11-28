@@ -23,7 +23,7 @@
 //              widgets, the glass clock and the launcher, on a photo wallpaper
 //              ($LG_DRV_WALLPAPER); LG_DRV_FEATURES picks parts (comma
 //              separated: morph, topbar, widgets, clock, launcher; default all;
-//              also morphtrace, qssub, clockshot, clockdepth (the clock behind the wallpaper; needs the models), clockkeys (the arrow keys while the clock is edited), clockedge (the clock pushed past the screen's edges), sky (the glass under the sun, the weather and an inward lens), skytext (the top bar's adaptive text colour under each weather), media, guides, launcherpointer,
+//              also morphtrace, qssub, clockshot, clockdepth (the clock behind the wallpaper; needs the models), clockkeys (the arrow keys while the clock is edited), clockedge (the clock pushed past the screen's edges), sky (the glass under the sun, the weather and an inward lens), skytext (the top bar's adaptive text colour under each weather), wallchange (the wallpaper changed while the clock and the widgets are shown), media, guides, launcherpointer,
 //              launchercolor, iconstyle, iconglass, workspaces, fullshot, popupfreeze, redrawclip, prefshover, bannerintro, stalefreeze, dockgrow, dockhover, dockbar, nanrelay, notifstack (LG_DRV_LIGHT as for scale, LG_DRV_STACK notifications); fullshot to prefshover and the last three need LG_DTD_DIR; qsheight, the calendar matched
 //              to Quick Settings' height; qsflicker, the Quick Settings glass rect while adaptive colour samples;
 //              adaptiveoff, adaptive colour turned off and on while each surface is shown);
@@ -4017,6 +4017,39 @@ export default class LgDriver extends Extension {
         menu.close(false);
         log(`skymenu: closed ${kind}`);
         await sleep(2000);
+      }
+    }
+    if (parts.includes('wallchange')) {
+      // The wallpaper changed twice ($LG_DRV_WALLPAPER, then $LG_DRV_WALLPAPER2): the glass of the clock and the widgets
+      // has to show the new one. Reports the mean colour under the weather widget and the clock after each change.
+      (await this._lgModule('desktop/clock.js')).GlassClock.prototype._timeText = () => '12:34';
+      settings.set_boolean('glass-clock-show-date', false);
+      settings.set_boolean('enable-glass-clock', true);
+      settings.set_strv('desktop-widgets', ['weather', 'events']);
+      settings.set_boolean('enable-desktop-widgets', true);
+      const bg = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
+      const setWallpaper = path => {
+        for (const key of ['picture-uri', 'picture-uri-dark']) bg.set_string(key, `file://${path}`);
+        bg.set_string('picture-options', 'zoom');
+      };
+      const mean = async (name, actor) => {
+        const [x, y] = actor.get_transformed_position();
+        const [w, h] = actor.get_transformed_size();
+        const file = `${GLib.getenv('LG_SPIKE_OUT')}/wallchange-${name}.png`;
+        await shot(`wallchange-${name}`, [x, y, w, h]);
+        return file;
+      };
+      // With $LG_DRV_WINDOW=1 a window sits over part of the clock while the wallpaper changes.
+      let win = null;
+      if (GLib.getenv('LG_DRV_WINDOW')) {
+        win = await this._spawn(['foot', '-T', 'lgdrv-w'], 'lgdrv-w');
+        win?.win.move_resize_frame(true, 1000, 300, 500, 400);
+      }
+      for (const [tag, path] of [['a', GLib.getenv('LG_DRV_WALLPAPER')], ['b', GLib.getenv('LG_DRV_WALLPAPER2')], ['a2', GLib.getenv('LG_DRV_WALLPAPER')]]) {
+        setWallpaper(path);
+        await sleep(5000);
+        await shot(`wallchange-${tag}`, [m.x, m.y, m.width, m.height]);
+        log(`wallchange: ${tag} shot`);
       }
     }
     if (parts.includes('clockdepth')) {

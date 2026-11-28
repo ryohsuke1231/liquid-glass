@@ -395,6 +395,9 @@ export const BackdropGlass = GObject.registerClass(paintNodeWithContext(
     declare private _redraws: RedrawCounter;
     // Takes the copy a whole-view redraw left alone again; see StageCopier.take().
     declare private _refreshId: number;
+    // Until when (monotonic us) new copies are taken even under a window, and the timer that redraws once it is over.
+    declare private _freshUntil: number;
+    declare private _freshId: number;
 
     _init(params: GlassActorParams = {}) {
       super._init(params);
@@ -403,6 +406,8 @@ export const BackdropGlass = GObject.registerClass(paintNodeWithContext(
       this._redraws = new RedrawCounter();
       this.add_effect(this._redraws);
       this._refreshId = 0;
+      this._freshUntil = 0;
+      this._freshId = 0;
       this._wasPainted = false;
       this._serialAtMap = 0;
       this._underWindows = params.underWindows ?? false;
@@ -469,7 +474,8 @@ export const BackdropGlass = GObject.registerClass(paintNodeWithContext(
       // off. The last copy is kept meanwhile, and the area is copied again
       // once no window is over it.
       const covered = this._underWindows && windowMayCover(this, stageRect);
-      const { copy, missed, fresh, spared } = this._copier.take(this, root, paintContext, stageRect, covered,
+      const keep = covered && GLib.get_monotonic_time() >= this._freshUntil;
+      const { copy, missed, fresh, spared } = this._copier.take(this, root, paintContext, stageRect, keep,
         this._redraws.count);
       if (spared) this._refreshLater();
       if (covered) this._copyDoubtful = true;
@@ -491,6 +497,23 @@ export const BackdropGlass = GObject.registerClass(paintNodeWithContext(
           blurRect: blurRect.map(round),
           compositeRect: compositeRect.map(round),
         };
+      });
+    }
+
+    /**
+     * Takes new copies of the backdrop for the next `ms` ms even where a window may cover the glass, which would
+     * otherwise keep the old one: for when the wallpaper changes, which the part of the glass that no window
+     * covers has to show. The part under the window is not drawn by mutter and holds what was there before, so the
+     * copy is taken again once the window has moved off.
+     */
+    keepFresh(ms: number): void {
+      this._freshUntil = GLib.get_monotonic_time() + ms * 1000;
+      this._relays.redrawArea();
+      if (this._freshId) GLib.Source.remove(this._freshId);
+      this._freshId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms + 50, () => {
+        this._freshId = 0;
+        this._relays.redrawArea();
+        return GLib.SOURCE_REMOVE;
       });
     }
 
@@ -530,6 +553,10 @@ export const BackdropGlass = GObject.registerClass(paintNodeWithContext(
       if (this._refreshId) {
         GLib.Source.remove(this._refreshId);
         this._refreshId = 0;
+      }
+      if (this._freshId) {
+        GLib.Source.remove(this._freshId);
+        this._freshId = 0;
       }
       super.cleanup();
       this._relays.clear();
