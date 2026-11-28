@@ -2415,6 +2415,43 @@ export default class LgDriver extends Extension {
   // (and its Show Apps button), in each look, with an application left out
   // and with only one let in, while the launch animation's clone draws an
   // icon, and in the launcher's results; then nothing is left once switched off.
+  // The app grid opened: per frame, how many of its icons are on screen without the glass style.
+  async _gridFlash(settings, m) {
+    settings.set_boolean('output-logs', true);
+    settings.set_boolean('enable-launcher', true);
+    await sleep(Number(GLib.getenv('LG_DRV_GRID_PRE') ?? 3000));
+    const EFFECT = 'liquid-glass-icon-style';
+    const appOf = icon => {
+      for (let a = icon.get_parent(); a; a = a.get_parent()) {
+        if (a.app instanceof Shell.App) return a.app.get_id();
+      }
+      return null;
+    };
+    const grid = Main.overview._overview.controls._appDisplay;
+    const mapped = () => findActors(grid, a => a instanceof St.Icon && appOf(a) && a.mapped);
+    const frames = [];
+    let running = true;
+    const tick = () => {
+      if (!running) return GLib.SOURCE_REMOVE;
+      const icons = mapped();
+      frames.push(`${Math.round(GLib.get_monotonic_time() / 1000) % 100000}ms:${icons.filter(i => !i.get_effect(EFFECT) && i.opacity > 0).length}/${icons.length}`);
+      return GLib.SOURCE_CONTINUE;
+    };
+    for (const round of [1, 2]) {
+      frames.length = 0;
+      running = true;
+      const id = global.stage.connect('after-paint', tick);
+      Main.overview.showApps();
+      await sleep(Number(GLib.getenv('LG_DRV_GRID_WAIT') ?? 2500));
+      running = false;
+      global.stage.disconnect(id);
+      log(`gridflash round ${round}: ${frames.join(' ')}`);
+      await shot(`gridflash-${round}`, [m.x, m.y, m.width, m.height]);
+      Main.overview.hide();
+      await sleep(2000);
+    }
+  }
+
   async _iconStyle(settings, m) {
     const EFFECT = 'liquid-glass-icon-style';
     const dock = findActor(Main.layoutManager.uiGroup, 'dashtodockDashContainer');
@@ -4426,6 +4463,8 @@ export default class LgDriver extends Extension {
       await this._iconStyle(settings, m);
     if (parts.includes('iconglass'))
       await this._iconGlass(settings, m);
+    if (parts.includes('gridflash'))
+      await this._gridFlash(settings, m);
     if (parts.includes('fullshot'))
       await this._fullShot(settings, m);
     if (parts.includes('popupfreeze'))

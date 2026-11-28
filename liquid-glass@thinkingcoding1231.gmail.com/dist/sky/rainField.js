@@ -8,7 +8,7 @@ const DENSITY = 3;
 const FALLS_PER_PX2 = 2.8e-6;
 const MIN_FALL_RATE = 0.06;
 const MAX_FALL_RATE = 1.5;
-const FILL_TIME = 5;
+const FILL_TIME = 3;
 const GROW_TIME = 4;
 const MERGE_TIME = 0.2;
 const GRAVITY = 260;
@@ -29,10 +29,8 @@ function reach(d) {
 export class RainField {
     _rng;
     _drops = [];
-    _halfW = 0;
-    _halfH = 0;
-    _corner = 0;
-    _filled = false;
+    _boxes = [];
+    _boxKey = '';
     _cap;
 
     constructor(_rng = Math.random, cap = MAX_DROPS) {
@@ -44,36 +42,69 @@ export class RainField {
         return this._drops.length;
     }
 
-    /** Sets the glass's size (half-sizes and corner radius); drops that no longer fit run off. */
+    /** One glass centred on the origin, as the tests and a lone glass have it. */
     setBox(halfW, halfH, corner) {
-        if (halfW === this._halfW && halfH === this._halfH && corner === this._corner)
-            return;
-        this._halfW = halfW;
-        this._halfH = halfH;
-        this._corner = corner;
+        this.setBoxes([{ x: 0, y: 0, hw: halfW, hh: halfH, corner }]);
+    }
+
+    /** Sets the pieces of glass the water lies on; a drop that no longer fits on one runs off. */
+    setBoxes(boxes) {
+        const key = boxes.map(b => `${b.x},${b.y},${b.hw},${b.hh},${b.corner}`).join(';');
+        if (key === this._boxKey)
+            return false;
+        this._boxKey = key;
+        this._boxes = boxes.filter(b => b.hw >= 6 && b.hh >= 6);
         for (const d of this._drops)
-            if (!this._fits(d.x, d.y, reach(d)))
+            if (d.mode !== 3 && !this._fits(d.x, d.y, reach(d)))
                 d.dying = true;
+        return true;
+    }
+
+    _area() {
+        let area = 0;
+        for (const b of this._boxes)
+            area += 4 * b.hw * b.hh;
+        return area;
     }
 
     _target() {
-        const area = 4 * this._halfW * this._halfH;
-        return Math.min(Math.round(DENSITY * area / 1e4), this._cap - 6);
+        return Math.min(Math.round(DENSITY * this._area() / 1e4), this._cap - 6);
     }
 
-    // Whether a drop of radius r at (x, y) is wholly on the glass, with a pixel or two to spare.
+    // Whether a drop of radius r at (x, y) is wholly on one piece of glass, with a pixel or two to spare.
     _fits(x, y, r) {
         const m = r + 2;
-        const bx = this._halfW - m;
-        const by = this._halfH - m;
-        if (bx <= 0 || by <= 0)
-            return false;
-        const c = Math.min(Math.max(this._corner - m, 0), bx, by);
-        const dx = Math.abs(x) - (bx - c);
-        const dy = Math.abs(y) - (by - c);
-        if (dx <= 0 || dy <= 0)
-            return Math.abs(x) <= bx && Math.abs(y) <= by;
-        return dx * dx + dy * dy <= c * c;
+        for (const b of this._boxes) {
+            const bx = b.hw - m;
+            const by = b.hh - m;
+            if (bx <= 0 || by <= 0)
+                continue;
+            const c = Math.min(Math.max(b.corner - m, 0), bx, by);
+            const dx = Math.abs(x - b.x) - (bx - c);
+            const dy = Math.abs(y - b.y) - (by - c);
+            if (dx <= 0 || dy <= 0 ? Math.abs(x - b.x) <= bx && Math.abs(y - b.y) <= by : dx * dx + dy * dy <= c * c)
+                return true;
+        }
+        return false;
+    }
+
+    // Whether any of a drop is still over some glass.
+    _touches(x, y, r) {
+        for (const b of this._boxes)
+            if (Math.abs(x - b.x) < b.hw + r && Math.abs(y - b.y) < b.hh + r)
+                return true;
+        return false;
+    }
+
+    _randomPoint() {
+        let pick = this._rng() * this._area();
+        for (const b of this._boxes) {
+            pick -= 4 * b.hw * b.hh;
+            if (pick <= 0)
+                return [b.x + (this._rng() * 2 - 1) * b.hw, b.y + (this._rng() * 2 - 1) * b.hh];
+        }
+        const b = this._boxes[this._boxes.length - 1];
+        return [b.x + (this._rng() * 2 - 1) * b.hw, b.y + (this._rng() * 2 - 1) * b.hh];
     }
 
     _radius() {
@@ -99,8 +130,7 @@ export class RainField {
         const ratio = 0.5 + 0.5 * this._rng();
         const wide = target / Math.sqrt(ratio);
         for (let attempt = 0; attempt < 8; attempt++) {
-            const x = (this._rng() * 2 - 1) * this._halfW;
-            const y = (this._rng() * 2 - 1) * this._halfH;
+            const [x, y] = this._randomPoint();
             if (!this._fits(x, y, wide) || !this._free(x, y, wide))
                 continue;
             this._drops.push({
@@ -122,25 +152,26 @@ export class RainField {
 
     /** Steps the water by `dt` seconds; returns true while anything moves quickly, so that it wants frames. */
     update(dt) {
-        if (this._halfW < 6 || this._halfH < 6) {
+        if (!this._boxes.length) {
             this._drops.length = 0;
             return false;
         }
         dt = Math.min(dt, 0.1);
         const target = this._target();
-        if (!this._filled) {
-            this._filled = true;
+        // A glass that has just grown, or just appeared, is wet at once; otherwise new drops form at random, more of
+        // them the emptier the glass is.
+        let deficit = target - this._live();
+        if (deficit > Math.max(6, target * 0.25)) {
             for (let i = 0; i < target * 3 && this._live() < target * 0.95; i++)
                 this._spawn(true);
+            deficit = target - this._live();
         }
-        // New drops come at random, more of them the emptier the glass is.
-        const deficit = target - this._live();
         if (deficit > 0) {
             const expected = deficit / FILL_TIME * dt;
             for (let i = Math.floor(expected) + (this._rng() < expected % 1 ? 1 : 0); i > 0 && this._drops.length < this._cap; i--)
                 this._spawn(false);
         }
-        const rate = Math.min(Math.max(4 * this._halfW * this._halfH * FALLS_PER_PX2, MIN_FALL_RATE), MAX_FALL_RATE);
+        const rate = Math.min(Math.max(this._area() * FALLS_PER_PX2, MIN_FALL_RATE), MAX_FALL_RATE);
         if (this._rng() < 1 - Math.exp(-rate * dt))
             this._startFall();
         let moving = false;
@@ -160,7 +191,11 @@ export class RainField {
             if (d.r < d.target) {
                 d.r = Math.min(d.target, d.r + (d.target - d.r + 0.3) * dt / d.growTime);
             }
-            if (d.mode === 1) {
+            if (d.mode === 3) {
+                moving = true;
+                d.y += d.vy * dt;
+            }
+            else if (d.mode === 1) {
                 moving = true;
                 this._run(d, dt);
             }
@@ -171,7 +206,7 @@ export class RainField {
             }
         }
         this._absorb();
-        this._drops = this._drops.filter(d => !(d.dying && d.r <= 0) && !(d.into && d.merge >= 1));
+        this._drops = this._drops.filter(d => !(d.dying && d.r <= 0) && !(d.into && d.merge >= 1) && !(d.mode === 3 && !this._touches(d.x, d.y, reach(d))));
         return moving;
     }
 
@@ -221,7 +256,9 @@ export class RainField {
         d.runLeft -= step;
         d.trail += step;
         if (!this._fits(d.x, d.y, reach(d))) {
-            d.dying = true;
+            // It runs on, at the speed it had, off the edge of the glass.
+            d.mode = 3;
+            d.vy = Math.max(d.vy, 30);
             return;
         }
         if (d.trail > 26 && d.r > 5) {
@@ -271,7 +308,7 @@ export class RainField {
     // A running drop takes in the one it touches, whatever the other is doing: their water becomes one drop.
     _absorb() {
         for (const s of this._drops) {
-            if (s.mode !== 1 || s.dying || s.into)
+            if ((s.mode !== 1 && s.mode !== 3) || s.dying || s.into)
                 continue;
             for (const o of this._drops) {
                 if (o === s || o.dying || o.into)
@@ -293,9 +330,6 @@ export class RainField {
                 s.vy = Math.max(s.vy, 8);
                 o.into = s;
                 o.merge = 0;
-                // A drop that has grown too big for the room at the edge runs off it.
-                if (!this._fits(s.x, s.y, merged / Math.sqrt(s.ratio)))
-                    s.dying = true;
             }
         }
     }

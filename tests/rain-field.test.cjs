@@ -27,7 +27,7 @@ function run(seconds, halfW = 300, halfH = 240, seed = 7) {
     log.samples++;
     if (moving) log.maxMoving++;
     for (const d of field._drops) {
-      if (d.dying || d.into) continue;
+      if (d.dying || d.into || d.mode === 3) continue;
       const m = d.r / Math.sqrt(d.ratio) + 2;
       if (Math.abs(d.x) + m > halfW + 1 || Math.abs(d.y) + m > halfH + 1) log.outside++;
     }
@@ -111,4 +111,25 @@ test('the uniform arrays hold what the shader reads, and no more drops than it h
   assert.ok(n <= 96);
   for (const key of ['x', 'y', 'a', 'b', 't', 'k']) assert.equal(out[key].length, n);
   for (let i = 0; i < n; i++) assert.ok(out.a[i] >= out.b[i] && out.b[i] > 0);
+});
+
+test('a drop that reaches the edge runs on, at the speed it had, and is gone once it has left the glass', () => {
+  const field = new RainField(seeded(5));
+  field.setBox(200, 150, 24);
+  field.update(0.05);
+  const mk = (x, y, r) => ({ x, y, r, target: r, growTime: 4, ratio: 0.72, angle: Math.PI / 2, contact: 70, vy: 0, mode: 0, runLeft: 0, wait: 0, runs: 0, trail: 0, into: null, merge: 0, dying: false });
+  const drop = mk(0, 100, 12);
+  field._drops = [drop];
+  field._beginRun(drop);
+  drop.runLeft = 1000;
+  let speed = 0;
+  for (let i = 0; i < 400 && field._drops.includes(drop); i++) {
+    const before = drop.y;
+    field.update(1 / 30);
+    if (drop.mode === 3) speed = speed || (drop.y - before) * 30;
+    if (drop.mode === 3 && field._drops.includes(drop)) assert.ok(Math.abs((drop.y - before) * 30 - speed) < 1e-6 || drop.y === before, 'speed is constant');
+    assert.ok(drop.r >= 12 - 1e-9 || drop.mode !== 3, 'it does not shrink');
+  }
+  assert.ok(speed > 30, `left at ${speed}`);
+  assert.ok(!field._drops.includes(drop), 'it is gone once it has left');
 });

@@ -891,7 +891,7 @@ float valueNoise(vec2 p) {
                mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 
-// Drops of water on the glass, as the CPU keeps them (RainField): centre, the two semi-axes, the turn of the long one, and
+// Drops of water on the glass, as the CPU keeps them (RainField), in the frame's pixels: centre, the two semi-axes, the turn of the long one, and
 // the contact angle in degrees. Each is a spherical cap stretched to its ellipse, and where drops touch, their water adds.
 #define MAX_DROPS 96
 uniform float drop_n;
@@ -1342,7 +1342,7 @@ void main() {
             vec2 beadSlope;
             float beadDepth, beadCover, beadCaustic, beadShadow;
             vec2 towardLight = vec2(cos(lightAngleRad), -sin(lightAngleRad));
-            waterDrops(local_pos, towardLight, beadSlope, beadDepth, beadCover, beadCaustic, beadShadow);
+            waterDrops(pixel_coord, towardLight, beadSlope, beadDepth, beadCover, beadCaustic, beadShadow);
             beadShade = -clamp(beadShadow, 0.0, 1.0) * 0.16;
             if (beadCover > 0.0) {
                 vec3 beadN = normalize(vec3(beadSlope / max(beadCover, 0.05), 1.0));

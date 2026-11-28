@@ -31,11 +31,23 @@ export class RainDrops {
         this._on = on;
         if (on) {
             this._last = GLib.get_monotonic_time();
-            this._idle();
+            // The glass is wet from its first frame.
+            if (this._step())
+                this._fast();
+            else
+                this._idle();
             return;
         }
         this._stop();
         this._uniforms.set('drop_n', 0);
+    }
+
+    /** The glass's geometry has changed: its water follows at once, not at the next tick. */
+    refresh() {
+        if (!this._on || !this._field.setBoxes(this._boxes()))
+            return;
+        if (this._step())
+            this._fast();
     }
 
     cleanup() {
@@ -77,16 +89,27 @@ export class RainDrops {
         }, FAST_MS);
     }
 
+    // The pieces of glass, in the pixels glass.frag's pixel_coord counts.
+    _boxes() {
+        const v = this._uniforms.values;
+        const pad = v.get('padding') ?? 0;
+        const corner = v.get('corner_radius') ?? 0;
+        const box = (x, y, w, h) => ({ x: x + w / 2, y: y + h / 2, hw: (w - 2 * pad) / 2, hh: (h - 2 * pad) / 2, corner });
+        if ((v.get('multi_region_mode') ?? 0) < 0.5)
+            return [box(v.get('dock_x') ?? 0, v.get('dock_y') ?? 0, v.get('dock_w') ?? 0, v.get('dock_h') ?? 0)];
+        const [rx, ry, rw, rh] = ['region_x', 'region_y', 'region_w', 'region_h'].map(k => this._uniforms.arrayValues.get(k) ?? []);
+        const n = Math.min(v.get('region_count') ?? 0, rx.length);
+        const out = [];
+        for (let i = 0; i < n; i++)
+            out.push(box(rx[i] ?? 0, ry[i] ?? 0, rw[i] ?? 0, rh[i] ?? 0));
+        return out;
+    }
+
     _step() {
         const now = GLib.get_monotonic_time();
         const dt = (now - this._last) / 1e6;
         this._last = now;
-        const v = this._uniforms.values;
-        const pad = v.get('padding') ?? 0;
-        const single = (v.get('multi_region_mode') ?? 0) < 0.5;
-        const halfW = single ? ((v.get('dock_w') ?? 0) - 2 * pad) / 2 : 0;
-        const halfH = single ? ((v.get('dock_h') ?? 0) - 2 * pad) / 2 : 0;
-        this._field.setBox(halfW, halfH, v.get('corner_radius') ?? 0);
+        this._field.setBoxes(this._boxes());
         const moving = this._field.update(dt);
         const n = this._field.write(this._arrays);
         this._uniforms.set('drop_n', n);

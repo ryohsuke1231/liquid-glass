@@ -294,6 +294,7 @@ export class GlassRenderer {
         this.geometry.rect[1] = y;
         this.geometry.rect[2] = w;
         this.geometry.rect[3] = h;
+        this._rain?.refresh();
         this._repaintIfDirty();
     }
 
@@ -333,6 +334,7 @@ export class GlassRenderer {
     setMultiRegionMode(enabled) {
         this.uniforms.set('multi_region_mode', enabled ? 1.0 : 0.0);
         this.geometry.multiRegion = enabled;
+        this._rain?.refresh();
         this._repaintIfDirty();
     }
 
@@ -366,6 +368,7 @@ export class GlassRenderer {
         this.uniforms.setArray('region_tint_g', rTintG);
         this.uniforms.setArray('region_tint_b', rTintB);
         this.uniforms.setArray('region_base_strength', rBaseStrength);
+        this._rain?.refresh();
         this._repaintIfDirty();
     }
 
@@ -578,6 +581,8 @@ export class UniformState {
     _lookOnly = new Set();
 
     get values() { return this._pendingUniforms; }
+
+    get arrayValues() { return this._pendingUniformArrays; }
 
     /** What the shader gets, with the sky's look over the user's values: what the glass shows. */
     get shownValues() {
