@@ -656,9 +656,10 @@ float heightAtDistance(float d, vec2 b, float band, float zScale) {
 // corners; only the slope's direction comes from the softened field. That
 // field's gradient also shortens to nothing along a stroke's middle, so the
 // slope does not flip there either.
-vec2 shapeHeightGradient(vec2 p, vec2 b, float zScale, vec2 resolution) {
+// `g` is how far (px) either side of p the softened field is read for its slope's direction; a wider step smooths the
+// stairs the field's 8 bits leave, which show as bands when the refraction is strong.
+vec2 shapeHeightGradient(vec2 p, vec2 b, float zScale, vec2 resolution, float g) {
     float e = gradientStep(resolution);
-    const float g = 0.5;
     vec2 grad = vec2(shapeLensSD(p + vec2(g, 0.0)) - shapeLensSD(p - vec2(g, 0.0)),
                      shapeLensSD(p + vec2(0.0, g)) - shapeLensSD(p - vec2(0.0, g))) / (2.0 * g);
     float d = shapeTextureSD(p);
@@ -1172,7 +1173,8 @@ void main() {
     vec3 shadowColor = vec3(0.03, 0.04, 0.08);
 
 #ifdef LG_SHAPE_TEXTURE
-    vec2 gradH = shapeHeightGradient(local_pos, box_size, max_z, resolution);
+    vec2 gradH = shapeHeightGradient(local_pos, box_size, max_z, resolution,
+        weather_mode > 2.5 && weather_mode < 3.5 ? 3.0 : 0.5);
 #else
     vec2 gradH = heightGradient(local_pos, box_size, corner, lensBand, max_z * lensScale, resolution);
 #endif
@@ -1193,9 +1195,9 @@ void main() {
         // Digits have their own lens, softened so that it turns smoothly where strokes meet (the middle of a
         // stroke is a crease of the distance field); water simply bends more.
         dropReach = max(shape_band, 1.0);
-        gradH *= 1.5;
-        // A steep rim would smear the picture over the stroke; the tilt stops at about 45 degrees.
-        gradH *= min(1.0, 1.0 / max(length(gradH), 1.0e-3));
+        gradH *= 2.4;
+        // A steeper rim would smear the picture over the stroke; the tilt stops at about 60 degrees.
+        gradH *= min(1.0, 1.7 / max(length(gradH), 1.0e-3));
 #else
         dropReach = max(min(min(box_size.x, box_size.y), corner_radius * 0.9), 1.0);
         vec2 sdStep = vec2(1.0, 0.0);
@@ -1254,8 +1256,8 @@ void main() {
         if (weather_mode < 3.5) {
 #ifdef LG_SHAPE_TEXTURE
             vec3 bent = refract(vec3(0.0, 0.0, -1.0), normal, WATER_ETA);
-            dispPx = bent.xy / max(-bent.z, 0.15) * (dropReach * 0.6);
-            dispPx *= min(1.0, dropReach / max(length(dispPx), 1.0e-3));
+            dispPx = bent.xy / max(-bent.z, 0.15) * (dropReach * 1.0);
+            dispPx *= min(1.0, 1.3 * dropReach / max(length(dispPx), 1.0e-3));
 #else
             float contact = radians(drop_contact_deg > 1.0 ? drop_contact_deg : 125.0);
             float sinContact = sin(contact);

@@ -96,7 +96,9 @@ test('without the weather the tint is plain white, and the light angle is the su
 test('rain clears the glass, cloud blurs it more, and each drop shape has its contact angle', () => {
   const sun = { altitude: 30, azimuth: 180 };
   const on = { sunlight: false, tint: false, weather: true };
-  assert.ok(look.lookFor(sun, 35, look.conditionsOf('rain'), on).scale.blur_radius < 0.3);
+  const rain = look.lookFor(sun, 35, look.conditionsOf('rain'), on).scale;
+  assert.ok(rain.blur_radius > 0 && rain.blur_radius < 1);
+  assert.equal(rain.blur_full_res, 1);
   assert.ok(look.lookFor(sun, 35, look.conditionsOf('cloudy'), on).scale.blur_radius > 1);
   assert.equal(look.lookFor(sun, 35, look.conditionsOf('clear'), on).scale.blur_radius, undefined);
   const angle = shape => look.lookFor(sun, 35, look.conditionsOf('rain'), { ...on, dropShape: shape }).set.drop_contact_deg;
@@ -124,4 +126,18 @@ test('with the snow white tint at 0 the glass is as with the weather off', () =>
   assert.equal(snow.scale.contrast, 1);
   const normal = look.lookFor(sun, 35, look.conditionsOf('snow'), { sunlight: false, tint: true, weather: true });
   assert.ok(normal.scale.brightness > 1 && normal.scale.saturation < 1);
+});
+
+test('the cloud grey slider goes from the weather off, through the design, to greyer', () => {
+  const sun = { altitude: 30, azimuth: 180 };
+  const cloudy = grey => look.lookFor(sun, 35, look.conditionsOf('cloudy'), { sunlight: false, tint: true, weather: true, cloudGrey: grey });
+  const none = cloudy(0);
+  assert.deepEqual([none.set.tint_r, none.set.tint_g, none.set.tint_b, none.set.tint_strength], [1, 1, 1, 0.1]);
+  assert.equal(none.set.weather_haze, 0);
+  assert.equal(none.scale.saturation, 1);
+  assert.equal(none.scale.blur_radius, undefined);
+  const designed = cloudy(0.5), greyest = cloudy(1);
+  assert.ok(designed.scale.saturation < 1 && greyest.scale.saturation < designed.scale.saturation);
+  assert.ok(greyest.set.weather_haze > designed.set.weather_haze);
+  assert.ok(look.lookFor(sun, 35, look.conditionsOf('cloudy'), { sunlight: false, tint: true, weather: true }).scale.saturation === designed.scale.saturation);
 });

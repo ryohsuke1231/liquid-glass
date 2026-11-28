@@ -59,6 +59,9 @@ export function lightAngle(sun, lat) {
 
 // Snow's white tint when none is chosen, and how much of it the haze over the glass adds.
 export const DEFAULT_SNOW_TINT = 0.07;
+// The grey of cloud when none is chosen. The setting runs 0 to 1; at this middle the look is as designed, and 0 is the
+// glass as it is with the weather off.
+export const DEFAULT_CLOUD_GREY = 0.5;
 const HAZE_PER_WHITE = 0.36;
 export const DROP_SHAPES = ['bead', 'half', 'shallow'];
 // The contact angle (degrees) of the drop each shape is: over 90 it touches the glass over less than its widest part.
@@ -72,7 +75,7 @@ const SURFACE = {
     snow: { brightness: 1.08, saturation: 0.6, contrast: 0.92 },
 };
 // How much the weather blurs the backdrop: not much through rain, as the drop is clear water, and more under cloud.
-const BLUR = { clear: 1, cloudy: 1.6, rain: 0, snow: 1 };
+const BLUR = { clear: 1, cloudy: 1.6, rain: 0.4, snow: 1 };
 
 /** What the glass looks like with the sun at `sun`, under `conditions`, at `lat`. */
 export function lookFor(sun, lat, conditions, options) {
@@ -83,16 +86,19 @@ export function lookFor(sun, lat, conditions, options) {
     }
     // How much of snow's whitening is wanted, 0 (none: as with the weather off) to 1 (the default amount, or more).
     const snowShare = Math.min(Math.max((options.snowTint ?? DEFAULT_SNOW_TINT) / DEFAULT_SNOW_TINT, 0), 1);
+    // The same for cloud, which can go past the designed look, up to twice as grey.
+    const cloudShare = Math.min(Math.max((options.cloudGrey ?? DEFAULT_CLOUD_GREY) / DEFAULT_CLOUD_GREY, 0), 2);
+    // How much of the weather's own whitening or greying shows, 0 (as with the weather off) to 1 (as designed).
+    const shown = conditions.kind === 'snow' ? snowShare : conditions.kind === 'cloudy' ? Math.min(cloudShare, 1) : 1;
     if (options.tint) {
         if (options.weather) {
             const [r, g, b] = tintSky(sun.altitude, conditions.cloud);
             // The tint is the sky's: the user's own strength does not apply. Snow's is lighter, as it is whitened already,
             // and goes over to the plain white tint of the weather being off as the white tint slider goes to 0.
-            const share = conditions.kind === 'snow' ? snowShare : 1;
-            set.tint_r = 1 + (r - 1) * share;
-            set.tint_g = 1 + (g - 1) * share;
-            set.tint_b = 1 + (b - 1) * share;
-            set.tint_strength = conditions.kind === 'snow' ? 0.1 + 0.1 * snowShare : 0.3;
+            set.tint_r = 1 + (r - 1) * shown;
+            set.tint_g = 1 + (g - 1) * shown;
+            set.tint_b = 1 + (b - 1) * shown;
+            set.tint_strength = conditions.kind === 'snow' ? 0.1 + 0.1 * shown : conditions.kind === 'cloudy' ? 0.1 + 0.2 * shown : 0.3;
         }
         else {
             // Without the weather the glass takes a plain white tint.
@@ -102,21 +108,23 @@ export function lookFor(sun, lat, conditions, options) {
     }
     if (options.weather) {
         Object.assign(scale, SURFACE[conditions.kind]);
-        if (conditions.kind === 'snow') {
-            // The brighter, greyer surface of snow fades out with the white tint, to the user's own at 0.
-            for (const key of Object.keys(scale)) {
-                if (key in SURFACE.snow)
-                    scale[key] = 1 + (scale[key] - 1) * snowShare;
-            }
+        if (conditions.kind === 'snow' || conditions.kind === 'cloudy') {
+            // The surface of snow and of cloud fades out with the slider, to the user's own at 0, and cloud goes on past the design.
+            const amount = conditions.kind === 'snow' ? snowShare : cloudShare;
+            for (const key of Object.keys(SURFACE[conditions.kind]))
+                scale[key] = Math.max(1 + (scale[key] - 1) * amount, 0.1);
         }
-        const blur = BLUR[conditions.kind];
+        // Cloud blurs the more the greyer it is; rain keeps some blur, at full resolution.
+        const blur = conditions.kind === 'cloudy' ? 1 + (BLUR.cloudy - 1) * shown : BLUR[conditions.kind];
         if (blur !== 1)
             scale.blur_radius = blur;
+        if (conditions.kind === 'rain')
+            scale.blur_full_res = 1;
         set.weather_mode = conditions.kind === 'rain' ? 3 : conditions.kind === 'snow' ? 4 : conditions.kind === 'cloudy' ? 2 : 1;
         set.weather_amount = conditions.kind === 'rain' || conditions.kind === 'snow' ? 0.35 + 0.65 * conditions.intensity : 0;
         // A grey veil for clouds, a milky frost for snow.
         const white = options.snowTint ?? DEFAULT_SNOW_TINT;
-        set.weather_haze = conditions.kind === 'cloudy' ? 0.22 * conditions.cloud : conditions.kind === 'snow' ? white * HAZE_PER_WHITE : 0;
+        set.weather_haze = conditions.kind === 'cloudy' ? Math.min(0.22 * conditions.cloud * cloudShare, 0.6) : conditions.kind === 'snow' ? white * HAZE_PER_WHITE : 0;
         if (conditions.kind === 'snow')
             set.frost_white = white;
         if (conditions.kind === 'rain') {

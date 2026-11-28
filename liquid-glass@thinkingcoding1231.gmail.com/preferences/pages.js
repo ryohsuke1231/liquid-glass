@@ -649,6 +649,9 @@ function addSky(page, controls) {
   const snowTint = controls.number(group, 'Snow white tint', ['sky-glass-snow-tint'], 0, 0.5, 0.01,
     'How white the glass is made by frost', { slider: true });
   details.add(snowTint, () => controls.settings.get_string('sky-glass-weather-source') === 'snow');
+  const cloudGrey = controls.number(group, 'Cloud grey', ['sky-glass-cloud-grey'], 0, 1, 0.05,
+    'How grey, veiled and blurred the glass is under cloud', { slider: true });
+  details.add(cloudGrey, () => controls.settings.get_string('sky-glass-weather-source') === 'cloudy');
   controls.watch(['sky-glass-weather-source'], () => details.refresh());
   details.add(controls.choice(group, 'Raindrop shape', [
     { title: 'Bead', patch: { 'sky-glass-drop-shape': 'bead' } },

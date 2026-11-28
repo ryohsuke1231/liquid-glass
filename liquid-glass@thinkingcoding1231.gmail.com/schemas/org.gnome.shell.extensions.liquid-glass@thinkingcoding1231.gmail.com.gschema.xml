@@ -1165,6 +1165,12 @@
       <summary>White tint of the glass under snow</summary>
       <description>How strongly frost whitens the glass; the haze over it follows. Shown in the preferences while the weather is set to snow.</description>
     </key>
+    <key name="sky-glass-cloud-grey" type="d">
+      <range min="0.0" max="1.0"/>
+      <default>0.5</default>
+      <summary>Grey of the glass under cloud</summary>
+      <description>How strongly cloud greys, veils and blurs the glass. 0 is the glass as with the weather off, 0.5 the designed look. Shown in the preferences while the weather is set to cloudy.</description>
+    </key>
     <key name="sky-glass-drop-shape" type="s">
       <choices>
         <choice value="bead"/>
