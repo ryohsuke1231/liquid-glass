@@ -51,6 +51,9 @@ uniform float weather_mode;
 // the rings it follows (unset: the defaults).
 uniform float drop_dome;
 uniform float drop_dome_n;
+// The drops on the glass under rain: how many per 10,000 square pixels, and their size relative to the default.
+uniform float drop_count;
+uniform float drop_size;
 // How white frost makes the glass, 0 to 1 of the ice colour mixed in where it covers.
 uniform float frost_white;
 // The contact angle (degrees) of the water drop the glass is under rain: past 90 it is a bead, narrower where it touches
@@ -891,6 +894,52 @@ float valueNoise(vec2 p) {
                mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 
+// Beads of water sitting on the glass. A grid of cells holds up to two drops each, placed at random, each an ellipse of its
+// own size, turn and contact angle (a spherical cap stretched to the ellipse). `perSlot` is the chance that a slot holds a
+// drop. Gives the slope the water's surface leans outwards, how deep the water is under the ray (in px), and how much of
+// the pixel the drop covers; where drops overlap the higher one wins.
+#define DROP_CELL 48.0
+void waterDrops(vec2 p, float perSlot, float sizeScale, out vec2 slope, out float depth, out float cover) {
+    slope = vec2(0.0);
+    depth = 0.0;
+    cover = 0.0;
+    vec2 cell = floor(p / DROP_CELL);
+    float bestZ = 0.0;
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            vec2 c = cell + vec2(float(i), float(j));
+            for (int k = 0; k < 2; k++) {
+                vec2 s = c + float(k) * 17.3;
+                if (hash21(s + 0.3) > perSlot) continue;
+                vec2 center = (c + 0.1 + 0.8 * vec2(hash21(s + 1.1), hash21(s + 2.2))) * DROP_CELL;
+                // Many small drops and a few large ones.
+                float r = mix(4.0, 17.0, pow(hash21(s + 3.3), 2.2)) * sizeScale;
+                float ratio = mix(0.5, 1.0, hash21(s + 4.4));
+                float ang = hash21(s + 5.5) * 3.14159;
+                vec2 ax = vec2(cos(ang), sin(ang));
+                vec2 q = p - center;
+                vec2 semi = vec2(r, r * ratio);
+                vec2 u = vec2(dot(q, ax), dot(q, vec2(-ax.y, ax.x))) / semi;
+                float rho2 = dot(u, u);
+                if (rho2 >= 1.0) continue;
+                float contact = radians(mix(45.0, 100.0, hash21(s + 6.6)));
+                float bigR = 1.0 / sin(contact);
+                float zn = sqrt(max(bigR * bigR - rho2, 1.0e-3));
+                float size = sqrt(semi.x * semi.y);
+                float z = (zn - bigR * cos(contact)) * size;
+                // One pixel of soft edge, so the drop is not a stair of pixels.
+                float w = smoothstep(0.0, 1.2, (1.0 - sqrt(rho2)) * min(semi.x, semi.y));
+                if (z * w <= bestZ) continue;
+                bestZ = z * w;
+                vec2 local = u / semi * size / zn;
+                slope = ax * local.x + vec2(-ax.y, ax.x) * local.y;
+                depth = z + 1.2 * size;
+                cover = w;
+            }
+        }
+    }
+}
+
 // Lines of frost along the borders between cells of a few dozen pixels, as ice cracks.
 float frostCracks(vec2 p) {
     vec2 g = p / 44.0;
@@ -1252,6 +1301,7 @@ void main() {
     // Rain and frost. Under rain the edge's picture comes from the drop's own refraction; under frost
     // the crystals scatter it.
     float dropCover = 0.0;
+    float dropGlint = 0.0;
     float frostCover = 0.0;
     float frostVein = 0.0;
     float iceLight = 0.0;
@@ -1280,6 +1330,21 @@ void main() {
             // The picture is taken from behind the glass, so the ray is stopped at the glass's own edge.
             vec2 landing = clamp(local_pos + lateral, -box_size * 0.97, box_size * 0.97);
             dispPx = landing - local_pos;
+            // Beads on the glass, each refracting for itself.
+            vec2 beadSlope;
+            float beadDepth, beadCover;
+            waterDrops(local_pos, clamp(drop_count * (DROP_CELL * DROP_CELL * 0.5e-4), 0.0, 1.0),
+                       drop_size > 0.0 ? drop_size : 1.0, beadSlope, beadDepth, beadCover);
+            if (beadCover > 0.0) {
+                vec3 beadN = normalize(vec3(beadSlope, 1.0));
+                if (lens_flip > 0.5) beadN.xy = -beadN.xy;
+                vec3 beadBent = refract(vec3(0.0, 0.0, -1.0), beadN, WATER_ETA);
+                dispPx += beadBent.xy / max(-beadBent.z, 0.12) * beadDepth * beadCover;
+                dispPx = clamp(local_pos + dispPx, -box_size * 0.97, box_size * 0.97) - local_pos;
+                // A small bright spot on the side of each bead that faces the light.
+                vec3 half3 = normalize(vec3(vec2(cos(lightAngleRad), -sin(lightAngleRad)) * 0.5, 1.0));
+                dropGlint = pow(max(dot(normalize(vec3(beadSlope, 1.0)), half3), 0.0), 70.0) * 0.5 * beadCover;
+            }
 #endif
             dropCover = insideMask;
         } else {
@@ -1416,6 +1481,7 @@ void main() {
         vec2 off = local_pos - spotAt;
         dropLight = exp(-dot(off, off) / (spotR * spotR)) * 0.14 * dropCover;
     }
+    dropLight += dropGlint * dropCover;
 #endif
     float addedLight = (specularLight + finalRimLight + idleRim + sheenLight) * surface_light_enabled + dropLight + iceLight;
 

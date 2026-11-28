@@ -659,6 +659,10 @@ function addSky(page, controls) {
     'How high the water rises over the whole glass', { slider: true }), isRain);
   details.add(controls.number(group, 'Dome squareness (tuning)', ['sky-glass-drop-roundness'], 2, 10, 0.5,
     '2 is round, higher follows the glass\'s rectangle', { slider: true }), isRain);
+  details.add(controls.number(group, 'Drops on the glass (tuning)', ['sky-glass-drop-count'], 0, 12, 0.5,
+    'How many drops per 10,000 square pixels', { slider: true }), isRain);
+  details.add(controls.number(group, 'Drop size (tuning)', ['sky-glass-drop-size'], 0.5, 2.5, 0.1,
+    'How large the drops are', { slider: true }), isRain);
   details.add(controls.choice(group, 'Raindrop shape', [
     { title: 'Bead', patch: { 'sky-glass-drop-shape': 'bead' } },
     { title: 'Half sphere', patch: { 'sky-glass-drop-shape': 'half' } },

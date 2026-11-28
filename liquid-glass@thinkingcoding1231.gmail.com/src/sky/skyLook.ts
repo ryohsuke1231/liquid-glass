@@ -102,6 +102,8 @@ export interface LookOptions {
   // The rain's dome over the whole glass: its height and the exponent of its rings.
   dropDome?: number;
   dropRoundness?: number;
+  dropCount?: number;
+  dropSize?: number;
 }
 
 // How the weather changes the surface: factors on the user's own settings, so a
@@ -166,6 +168,8 @@ export function lookFor(sun: SunPosition, lat: number, conditions: Conditions, o
       set.drop_contact_deg = CONTACT_ANGLE[options.dropShape ?? 'bead'];
       set.drop_dome = options.dropDome ?? 0.5;
       set.drop_dome_n = options.dropRoundness ?? 4;
+      set.drop_count = options.dropCount ?? 3;
+      set.drop_size = options.dropSize ?? 1;
     }
   }
   return { set, scale };
