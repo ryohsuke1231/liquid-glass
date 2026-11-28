@@ -876,8 +876,6 @@ vec3 applySCB(vec3 color, float b, float c, float s) {
 // the rings it follows.
 #define DOME_HEIGHT 0.3
 #define DOME_N 3.0
-// Drops sitting on the glass, per 10,000 square pixels.
-#define DROP_DENSITY 3.0
 
 float hash21(vec2 p) {
     p = fract(p * vec2(123.34, 456.21));
@@ -893,49 +891,57 @@ float valueNoise(vec2 p) {
                mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 
-// Beads of water sitting on the glass. A grid of cells holds up to two drops each, placed at random, each an ellipse of its
-// own size, turn and contact angle (a spherical cap stretched to the ellipse). `perSlot` is the chance that a slot holds a
-// drop. Gives the slope the water's surface leans outwards, how deep the water is under the ray (in px), and how much of
-// the pixel the drop covers; where drops overlap the higher one wins.
-#define DROP_CELL 48.0
-void waterDrops(vec2 p, float perSlot, float sizeScale, out vec2 slope, out float depth, out float cover) {
+// Drops of water on the glass, as the CPU keeps them (RainField): centre, the two semi-axes, the turn of the long one, and
+// the contact angle in degrees. Each is a spherical cap stretched to its ellipse, and where drops touch, their water adds.
+#define MAX_DROPS 96
+uniform float drop_n;
+uniform float drop_x[MAX_DROPS];
+uniform float drop_y[MAX_DROPS];
+uniform float drop_a[MAX_DROPS];
+uniform float drop_b[MAX_DROPS];
+uniform float drop_t[MAX_DROPS];
+uniform float drop_k[MAX_DROPS];
+
+// At p, the slope the water leans outwards, how much water a ray goes through (px), how much of the pixel is water,
+// the light the drops gather (a bright cast on the side away from the light), and the shadow a drop throws beside it.
+void waterDrops(vec2 p, vec2 towardLight, out vec2 slope, out float depth, out float cover, out float caustic,
+                out float shadow) {
     slope = vec2(0.0);
     depth = 0.0;
     cover = 0.0;
-    vec2 cell = floor(p / DROP_CELL);
-    float bestZ = 0.0;
-    for (int j = -1; j <= 1; j++) {
-        for (int i = -1; i <= 1; i++) {
-            vec2 c = cell + vec2(float(i), float(j));
-            for (int k = 0; k < 2; k++) {
-                vec2 s = c + float(k) * 17.3;
-                if (hash21(s + 0.3) > perSlot) continue;
-                vec2 center = (c + 0.1 + 0.8 * vec2(hash21(s + 1.1), hash21(s + 2.2))) * DROP_CELL;
-                // Many small drops and a few large ones.
-                float r = mix(4.0, 17.0, pow(hash21(s + 3.3), 2.2)) * sizeScale;
-                float ratio = mix(0.5, 1.0, hash21(s + 4.4));
-                float ang = hash21(s + 5.5) * 3.14159;
-                vec2 ax = vec2(cos(ang), sin(ang));
-                vec2 q = p - center;
-                vec2 semi = vec2(r, r * ratio);
-                vec2 u = vec2(dot(q, ax), dot(q, vec2(-ax.y, ax.x))) / semi;
-                float rho2 = dot(u, u);
-                if (rho2 >= 1.0) continue;
-                float contact = radians(mix(45.0, 100.0, hash21(s + 6.6)));
-                float bigR = 1.0 / sin(contact);
-                float zn = sqrt(max(bigR * bigR - rho2, 1.0e-3));
-                float size = sqrt(semi.x * semi.y);
-                float z = (zn - bigR * cos(contact)) * size;
-                // One pixel of soft edge, so the drop is not a stair of pixels.
-                float w = smoothstep(0.0, 1.2, (1.0 - sqrt(rho2)) * min(semi.x, semi.y));
-                if (z * w <= bestZ) continue;
-                bestZ = z * w;
-                vec2 local = u / semi * size / zn;
-                slope = ax * local.x + vec2(-ax.y, ax.x) * local.y;
-                depth = z + 1.2 * size;
-                cover = w;
-            }
+    caustic = 0.0;
+    shadow = 0.0;
+    for (int i = 0; i < MAX_DROPS; i++) {
+        if (float(i) >= drop_n) break;
+        float major = drop_a[i];
+        vec2 q = p - vec2(drop_x[i], drop_y[i]);
+        float d2 = dot(q, q);
+        if (d2 >= 1.9 * major * major) continue;
+        float ang = drop_t[i];
+        vec2 ax = vec2(cos(ang), sin(ang));
+        vec2 semi = vec2(major, drop_b[i]);
+        vec2 u = vec2(dot(q, ax), dot(q, vec2(-ax.y, ax.x))) / semi;
+        float rho2 = dot(u, u);
+        float size = sqrt(semi.x * semi.y);
+        if (rho2 >= 1.0) {
+            // Beside the drop, on the side away from the light, the water keeps a little of the light off the glass.
+            float rho = sqrt(rho2);
+            shadow += max(dot(normalize(q), -towardLight), 0.0) * (1.0 - smoothstep(1.0, 1.35, rho)) * 0.5;
+            continue;
         }
+        float contact = radians(drop_k[i]);
+        float bigR = 1.0 / sin(contact);
+        float zn = sqrt(max(bigR * bigR - rho2, 1.0e-3));
+        float z = (zn - bigR * cos(contact)) * size;
+        // One pixel of soft edge, so the drop is not a stair of pixels.
+        float w = smoothstep(0.0, 1.2, (1.0 - sqrt(rho2)) * min(semi.x, semi.y));
+        vec2 local = u / semi * size / zn;
+        slope += (ax * local.x + vec2(-ax.y, ax.x) * local.y) * w;
+        depth += (z + 1.9 * size) * w;
+        cover = max(cover, w);
+        // The drop is a lens: the light that enters on the side toward the light comes together on the far side.
+        vec2 focus = q + towardLight * 0.42 * size;
+        caustic += exp(-dot(focus, focus) / (0.09 * size * size)) * w;
     }
 }
 
@@ -1332,27 +1338,27 @@ void main() {
             // The picture is taken from behind the glass, so the ray is stopped at the glass's own edge.
             vec2 landing = clamp(local_pos + lateral, -box_size * 0.97, box_size * 0.97);
             dispPx = landing - local_pos;
-            // Beads on the glass, each refracting for itself.
+            // Drops on the glass, each refracting for itself.
             vec2 beadSlope;
-            float beadDepth, beadCover;
-            waterDrops(local_pos, clamp(DROP_DENSITY * (DROP_CELL * DROP_CELL * 0.5e-4), 0.0, 1.0),
-                       1.0, beadSlope, beadDepth, beadCover);
+            float beadDepth, beadCover, beadCaustic, beadShadow;
+            vec2 towardLight = vec2(cos(lightAngleRad), -sin(lightAngleRad));
+            waterDrops(local_pos, towardLight, beadSlope, beadDepth, beadCover, beadCaustic, beadShadow);
+            beadShade = -clamp(beadShadow, 0.0, 1.0) * 0.16;
             if (beadCover > 0.0) {
-                vec3 beadN = normalize(vec3(beadSlope, 1.0));
+                vec3 beadN = normalize(vec3(beadSlope / max(beadCover, 0.05), 1.0));
                 if (lens_flip > 0.5) beadN.xy = -beadN.xy;
                 vec3 beadBent = refract(vec3(0.0, 0.0, -1.0), beadN, WATER_ETA);
-                dispPx += beadBent.xy / max(-beadBent.z, 0.12) * beadDepth * beadCover;
+                dispPx += beadBent.xy / max(-beadBent.z, 0.12) * (beadDepth / max(beadCover, 0.05)) * beadCover;
                 dispPx = clamp(local_pos + dispPx, -box_size * 0.97, box_size * 0.97) - local_pos;
-                // A small bright spot on the side of each bead that faces the light.
-                vec3 half3 = normalize(vec3(vec2(cos(lightAngleRad), -sin(lightAngleRad)) * 0.5, 1.0));
-                // Each drop is lit on its own, so it can be seen against a plain backdrop: bright on the side toward the
-                // light, darker on the far side, and a bright ring at the rim where the water leans over.
-                vec3 lit = normalize(vec3(vec2(cos(lightAngleRad), -sin(lightAngleRad)) * 0.8, 1.0));
-                vec3 beadLitN = normalize(vec3(beadSlope, 1.0));
-                float tilt = 1.0 - beadLitN.z;
-                beadShade = ((dot(beadLitN, lit) - lit.z) * 0.45) * beadCover;
-                dropGlint += pow(tilt, 2.0) * 0.35 * beadCover;
-                dropGlint += pow(max(dot(normalize(vec3(beadSlope, 1.0)), half3), 0.0), 70.0) * 0.5 * beadCover;
+                // Lit as water is, and clear in the middle: the rim goes dark where the water leans over it, but not on
+                // the side toward the light, where the sky glints in it; the light that enters on that side comes
+                // together as a bright cast on the far side; and there is a small hard glint.
+                vec3 half3 = normalize(vec3(towardLight * 0.5, 1.0));
+                float tilt = 1.0 - beadN.z;
+                float facing = max(dot(normalize(beadN.xy + vec2(1.0e-4)), towardLight), 0.0);
+                beadShade += -0.3 * pow(tilt, 1.6) * (1.0 - 0.8 * facing) * beadCover;
+                dropGlint += (pow(tilt, 2.5) * 0.4 * facing + pow(max(dot(beadN, half3), 0.0), 80.0) * 0.6) * beadCover;
+                dropGlint += min(beadCaustic, 1.0) * 0.26 * beadCover;
             }
 #endif
             dropCover = insideMask;

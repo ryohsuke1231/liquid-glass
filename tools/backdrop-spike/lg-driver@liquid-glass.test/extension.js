@@ -4014,6 +4014,12 @@ export default class LgDriver extends Extension {
         menu.open(true);
         await sleep(Number(GLib.getenv('LG_DRV_SKY_WAIT') ?? 8000));
         await shot(`skymenu-${kind}`, [m.x, m.y, m.width, m.height]);
+        if (GLib.getenv('LG_DRV_SKY_SERIES')) {
+          for (let i = 1; i <= Number(GLib.getenv('LG_DRV_SKY_SERIES')); i++) {
+            await sleep(Number(GLib.getenv('LG_DRV_SKY_STEP') ?? 1500));
+            await shot(`skymenu-${kind}-${i}`, [m.x, m.y, m.width, m.height]);
+          }
+        }
         menu.close(false);
         log(`skymenu: closed ${kind}`);
         await sleep(2000);

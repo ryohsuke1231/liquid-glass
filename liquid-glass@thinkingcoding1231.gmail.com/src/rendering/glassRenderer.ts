@@ -9,6 +9,7 @@ import { setUniformArray } from '../shellVersion.js';
 import { hexToColorArray } from '../animation.js';
 import { GROWTH_CURVE_POINTS } from '../growthBars.js';
 import { skyLookStore } from '../sky/lookStore.js';
+import { RainDrops } from './rainDrops.js';
 
 // Must match glass.frag's `#define MAX_GLASS_REGIONS 16`.
 export const MAX_GLASS_REGIONS = 16;
@@ -68,6 +69,7 @@ export class GlassRenderer {
   readonly material: MaterialSettings;
   private _outline: OutlineBinding | null = null;
   private _unsubscribeLook: (() => void) | null = null;
+  private _rain: RainDrops | null = null;
 
   private _repaint: () => void;
   private _shapeTexture: Cogl.Texture | null = null;
@@ -91,7 +93,11 @@ export class GlassRenderer {
     this.material = new MaterialSettings(params.settings, this.uniforms, this.blur, params.setDiagnostics,
       () => this._repaintIfDirty());
     this.material.initialize();
+    // The digit glass has its own lens, which the drops are not drawn on.
+    if (!params.shapeTexture) this._rain = new RainDrops(this.uniforms, () => this._repaint());
+    this._rain?.setActive(skyLookStore.look?.set.weather_mode === 3);
     this._unsubscribeLook = skyLookStore.subscribe(() => {
+      this._rain?.setActive(skyLookStore.look?.set.weather_mode === 3);
       this.uniforms.refreshLook();
       this.blur.refreshBlurRadius();
       this._repaint();
@@ -179,6 +185,8 @@ export class GlassRenderer {
   cleanup(): void {
     this._unsubscribeLook?.();
     this._unsubscribeLook = null;
+    this._rain?.cleanup();
+    this._rain = null;
     this._shapeTexture = null;
     this._occlusionTexture = null;
     this._outline?.clear();
