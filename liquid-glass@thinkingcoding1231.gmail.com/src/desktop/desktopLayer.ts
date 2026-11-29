@@ -15,10 +15,14 @@ import { MENU_ANIMATION, type CursorShape, canCloneSource, resetHoverCursor, set
 import { UIManager } from '../uiManager.js';
 import { type DesktopItem, type ItemEnv, WeatherWidget, EventsWidget, MediaWidget } from './widgets.js';
 import {
-  type Anchor, type Rect, parseAnchors, parsePositions, placeAtFraction, fractionOf, sanitizeAnchor, stackAt,
+  type Anchor, type Rect, parseAnchors, parsePositions, placeAtFraction, fractionOf, type Reach, sanitizeAnchor, stackAt,
   stackColumns, type Guide, snapMove, type HandleSide, type KeyEdit, keyEditRect, placeBeside, resizeRect
 } from './placement.js';
 import { GlassClock } from './clock.js';
+
+// How long (ms) after the wallpaper's settings change the glass takes new copies of what is behind it, for the new
+// picture to load and fade in.
+const WALLPAPER_SETTLE_MS = 4000;
 
 export const WIDGET_IDS = ['weather', 'events', 'media'] as const;
 
@@ -46,6 +50,9 @@ export class DesktopLayer {
   private _container: St.Widget | null = null;
   private _items = new Map<string, DesktopItem>();
   private _settingsIds: number[] = [];
+  // The wallpaper's settings: the glass under a window has to take the new picture.
+  private _background = new Gio.Settings({ schema_id: 'org.gnome.desktop.background' });
+  private _backgroundIds: number[] = [];
   private _signals: { target: any, id: number }[] = [];
   private _frameSyncId = 0;
   private _frameSignalId = 0;
@@ -73,6 +80,11 @@ export class DesktopLayer {
     for (const key of ['desktop-widgets-position', 'glass-clock-position', 'desktop-item-positions', 'desktop-widget-anchors'])
       watch(key, () => this._queueLayout());
     watch('desktop-items-first-workspace-only', () => this._syncWorkspace());
+    // The picture loads and fades in over a second or so after the setting changes.
+    for (const key of ['picture-uri', 'picture-uri-dark', 'picture-options', 'primary-color', 'secondary-color', 'color-shading-type'])
+      this._backgroundIds.push(this._background.connect(`changed::${key}`, () => {
+        for (const item of this._items.values()) item.refreshBackdrop(WALLPAPER_SETTLE_MS);
+      }));
     this._sync();
   }
 
@@ -281,7 +293,7 @@ export class DesktopLayer {
     const area = this._workArea();
     const moved = parsePositions(this._settings.get_string('desktop-item-positions'));
     const stacks = new Map<Anchor, DesktopItem[]>();
-    const movedItems: { item: DesktopItem, saved: Rect, size: [number, number], shown: boolean }[] = [];
+    const movedItems: { item: DesktopItem, saved: Rect, size: [number, number], shown: boolean, reach?: Reach }[] = [];
     for (const [id, item] of this._items) {
       // The frame holds the item while it is being dragged.
       if (this._edit?.dragging && this._edit.item === item) continue;
@@ -289,8 +301,9 @@ export class DesktopLayer {
       // A hidden item still counts for which of the others sit in its column.
       if (fraction) {
         const [w, h] = item.size();
-        const [x, y] = placeAtFraction([fraction[0], fraction[1]], area, [w, fraction[2] ?? h]);
-        movedItems.push({ item, saved: { x, y, width: w, height: fraction[2] ?? h }, size: [w, h], shown: item.shown });
+        const reach = this._reach(item);
+        const [x, y] = placeAtFraction([fraction[0], fraction[1]], area, [w, fraction[2] ?? h], reach);
+        movedItems.push({ item, saved: { x, y, width: w, height: fraction[2] ?? h }, size: [w, h], shown: item.shown, reach });
         continue;
       }
       if (!item.shown) continue;
@@ -308,9 +321,14 @@ export class DesktopLayer {
     }
   }
 
+  // The clock may be moved off the screen as far as 1 px of the part that shows.
+  private _reach(item: DesktopItem): Reach | undefined {
+    return item.id === 'clock' ? { bounds: item.bounds(), px: 1 } : undefined;
+  }
+
   private _savePosition(item: DesktopItem, pos: [number, number], size: [number, number]): void {
     const positions = parsePositions(this._settings.get_string('desktop-item-positions'));
-    positions[item.id] = [...fractionOf(pos, this._workArea(), size), size[1]];
+    positions[item.id] = [...fractionOf(pos, this._workArea(), size, this._reach(item)), size[1]];
     this._settings.set_string('desktop-item-positions', JSON.stringify(positions));
   }
 
@@ -385,6 +403,8 @@ export class DesktopLayer {
   cleanup(): void {
     for (const id of this._settingsIds) this._settings.disconnect(id);
     this._settingsIds = [];
+    for (const id of this._backgroundIds) this._background.disconnect(id);
+    this._backgroundIds = [];
     this._edit?.end();
     for (const item of this._items.values()) item.destroy();
     this._items.clear();

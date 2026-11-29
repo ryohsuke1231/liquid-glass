@@ -42,6 +42,20 @@ uniform float corner_smoothing_enabled;
 uniform float ao_intensity; // 0 = none, 1 = fully black at the edge
 uniform float ao_radius;    // px inward over which the band fades out
 uniform float light_angle_deg;
+// 1 turns the lens inward: the surface dips instead of bulging, so the edge
+// bends the backdrop outwards. Unset (0) is the usual outward lens.
+uniform float lens_flip;
+// The weather's surface: 2 cloudy, 3 rain, 4 snow; 0 and 1 leave the glass as it is.
+uniform float weather_mode;
+// How white frost makes the glass, 0 to 1 of the ice colour mixed in where it covers.
+uniform float frost_white;
+// The contact angle (degrees) of the water drop the glass is under rain: past 90 it is a bead, narrower where it touches
+// than at its widest. Unset (0) is the default bead.
+uniform float drop_contact_deg;
+// How much rain falls or frost grows, 0 to 1.
+uniform float weather_amount;
+// A veil over the backdrop: grey under clouds, white with snow.
+uniform float weather_haze;
 uniform float shadow_radius;
 uniform float shadow_intensity;
 // Room (px) the drop shadow has outside the glass before the actor clips it.
@@ -642,9 +656,10 @@ float heightAtDistance(float d, vec2 b, float band, float zScale) {
 // corners; only the slope's direction comes from the softened field. That
 // field's gradient also shortens to nothing along a stroke's middle, so the
 // slope does not flip there either.
-vec2 shapeHeightGradient(vec2 p, vec2 b, float zScale, vec2 resolution) {
+// `g` is how far (px) either side of p the softened field is read for its slope's direction; a wider step smooths the
+// stairs the field's 8 bits leave, which show as bands when the refraction is strong.
+vec2 shapeHeightGradient(vec2 p, vec2 b, float zScale, vec2 resolution, float g) {
     float e = gradientStep(resolution);
-    const float g = 0.5;
     vec2 grad = vec2(shapeLensSD(p + vec2(g, 0.0)) - shapeLensSD(p - vec2(g, 0.0)),
                      shapeLensSD(p + vec2(0.0, g)) - shapeLensSD(p - vec2(0.0, g))) / (2.0 * g);
     float d = shapeTextureSD(p);
@@ -847,6 +862,174 @@ vec3 applySCB(vec3 color, float b, float c, float s) {
     return max(color, 0.0);
 }
 
+
+// Weather. Under rain the glass is itself a drop of water, part of a sphere: it touches the glass over a face
+// that is smaller than its widest part (a bead) or as wide as it (a cap), swells outwards to that widest part,
+// and curves over on top. The view ray is refracted at the water's surface (n = 1.33) and goes on through the drop
+// to the backdrop, so the edge shows a turned-over picture of what is behind it.
+// Frost is a pattern of needles, cracks and haze that grows in patches.
+
+#define WATER_ETA 0.7519
+// How far behind the drop's base the picture is taken from, in sphere radii.
+#define DROP_BACK 1.5
+// The dome the glass swells into under rain: its height as a share of the glass's shorter half-size, and the exponent of
+// the rings it follows.
+#define DOME_HEIGHT 0.3
+#define DOME_N 3.0
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+               mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+// Drops of water on the glass, as the CPU keeps them (RainField), in the frame's pixels: centre, the two semi-axes, the turn of the long one, and
+// the contact angle in degrees. Each is a spherical cap stretched to its ellipse, and where drops touch, their water adds.
+#define MAX_DROPS 96
+uniform float drop_n;
+uniform float drop_x[MAX_DROPS];
+uniform float drop_y[MAX_DROPS];
+uniform float drop_a[MAX_DROPS];
+uniform float drop_b[MAX_DROPS];
+uniform float drop_t[MAX_DROPS];
+uniform float drop_k[MAX_DROPS];
+
+// At p, the slope the water leans outwards, how much water a ray goes through (px), how much of the pixel is water,
+// the light the drops gather (a bright cast on the side away from the light), and the shadow a drop throws beside it.
+void waterDrops(vec2 p, vec2 towardLight, out vec2 slope, out float depth, out float cover, out float caustic,
+                out float shadow) {
+    slope = vec2(0.0);
+    depth = 0.0;
+    cover = 0.0;
+    caustic = 0.0;
+    shadow = 0.0;
+    for (int i = 0; i < MAX_DROPS; i++) {
+        if (float(i) >= drop_n) break;
+        float major = drop_a[i];
+        vec2 q = p - vec2(drop_x[i], drop_y[i]);
+        float d2 = dot(q, q);
+        if (d2 >= 1.9 * major * major) continue;
+        float ang = drop_t[i];
+        vec2 ax = vec2(cos(ang), sin(ang));
+        vec2 semi = vec2(major, drop_b[i]);
+        vec2 u = vec2(dot(q, ax), dot(q, vec2(-ax.y, ax.x))) / semi;
+        float rho2 = dot(u, u);
+        float size = sqrt(semi.x * semi.y);
+        if (rho2 >= 1.0) {
+            // Beside the drop, on the side away from the light, the water keeps a little of the light off the glass.
+            float rho = sqrt(rho2);
+            shadow += max(dot(normalize(q), -towardLight), 0.0) * (1.0 - smoothstep(1.0, 1.35, rho)) * 0.5;
+            continue;
+        }
+        float contact = radians(drop_k[i]);
+        float bigR = 1.0 / sin(contact);
+        float zn = sqrt(max(bigR * bigR - rho2, 1.0e-3));
+        float z = (zn - bigR * cos(contact)) * size;
+        // One pixel of soft edge, so the drop is not a stair of pixels.
+        float w = smoothstep(0.0, 1.2, (1.0 - sqrt(rho2)) * min(semi.x, semi.y));
+        vec2 local = u / semi * size / zn;
+        slope += (ax * local.x + vec2(-ax.y, ax.x) * local.y) * w;
+        depth += (z + 1.9 * size) * w;
+        cover = max(cover, w);
+        // The drop is a lens: the light that enters on the side toward the light comes together on the far side.
+        vec2 focus = q + towardLight * 0.42 * size;
+        caustic += exp(-dot(focus, focus) / (0.09 * size * size)) * w;
+    }
+}
+
+// Lines of frost along the borders between cells of a few dozen pixels, as ice cracks.
+float frostCracks(vec2 p) {
+    vec2 g = p / 44.0;
+    vec2 cell = floor(g);
+    float d1 = 8.0, d2 = 8.0;
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            vec2 c = cell + vec2(float(i), float(j));
+            float dist = length(c + vec2(hash21(c + 1.7), hash21(c + 5.3)) - g);
+            if (dist < d1) {
+                d2 = d1;
+                d1 = dist;
+            } else if (dist < d2) {
+                d2 = dist;
+            }
+        }
+    }
+    return 1.0 - smoothstep(0.0, 0.05, d2 - d1);
+}
+
+#define FROST_PATCH 150.0
+#define ICE_ETA 0.7634
+
+// Frost grows in patches, each its own: a bundle of a few straight needles of ice, almost parallel, running the
+// way the patch is turned and coming and going along their length; or a net of cracks; or only a haze. A needle
+// is a low ridge, so it tilts the surface across itself. `ridge` is how much needle there is at p, `tilt` the
+// way the needles' surface leans, `glow` the light that travels along them (more for a needle running the way
+// the sun shines), `cracks` and `haze` how much of each kind of patch covers p.
+void iceField(vec2 p, vec2 sun2, out float ridge, out vec2 tilt, out float glow, out float cracks, out float haze) {
+    ridge = 0.0;
+    tilt = vec2(0.0);
+    glow = 0.0;
+    cracks = 0.0;
+    haze = 0.0;
+    vec2 cell = floor(p / FROST_PATCH);
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            vec2 c = cell + vec2(float(i), float(j));
+            vec2 center = (c + 0.2 + 0.6 * vec2(hash21(c + 1.1), hash21(c + 2.2))) * FROST_PATCH;
+            float angle = hash21(c + 4.4) * 3.14159;
+            vec2 along = vec2(cos(angle), sin(angle));
+            vec2 across = vec2(-along.y, along.x);
+            vec2 rel = p - center;
+            float u = dot(rel, along);
+            float v = dot(rel, across);
+            // Longer along the needles than across them.
+            float reach = FROST_PATCH * (0.5 + 0.4 * hash21(c + 3.3));
+            float cover = 1.0 - smoothstep(0.55, 1.0, length(vec2(u * 0.55, v)) / reach);
+            if (cover <= 0.0) continue;
+            float kind = hash21(c + 11.3);
+            if (kind > 0.88) {
+                haze = max(haze, cover);
+            } else if (kind > 0.66) {
+                cracks = max(cracks, cover);
+            } else {
+                // Needles lean a little off the patch's direction, all alike, and wander slowly along their length.
+                float lean = (hash21(c + 6.6) - 0.5) * 0.12;
+                float wander = (valueNoise(vec2(u / 90.0, hash21(c + 8.8) * 40.0)) - 0.5) * 6.0;
+                float spacing = mix(7.0, 16.0, hash21(c + 5.5));
+                float vv = v + u * lean + wander;
+                float id = floor(vv / spacing);
+                float inLine = vv / spacing - id - 0.5;
+                float seed = dot(c, vec2(1.0, 57.0)) + id * 13.7;
+                if (hash21(vec2(seed, 2.0)) > 0.5) continue;
+                float x = (inLine - (hash21(vec2(seed, 3.0)) - 0.5) * 0.4) * spacing;
+                float w = mix(0.7, 1.7, hash21(vec2(seed, 4.0)));
+                float runs = smoothstep(0.38, 0.62, valueNoise(vec2(u / 60.0 + seed, seed * 0.37)));
+                float bump = exp(-(x * x) / (w * w)) * runs * cover;
+                ridge = max(ridge, bump);
+                tilt += across * (-2.0 * x / (w * w)) * bump;
+                float pulse = smoothstep(0.35, 0.9, valueNoise(vec2(u / 24.0 + seed * 1.7, seed)));
+                glow += bump * (0.3 + 0.7 * abs(dot(along, sun2))) * (0.25 + 0.75 * pulse);
+            }
+        }
+    }
+    glow = min(glow, 1.0);
+}
+
+vec3 applyHaze(vec3 color) {
+    if (weather_haze <= 0.0) return color;
+    float luma = dot(color, vec3(0.299, 0.587, 0.114));
+    vec3 veil = weather_mode > 3.5 ? vec3(0.93, 0.96, 1.0) : mix(vec3(luma), vec3(0.6), 0.5);
+    return mix(color, veil, weather_haze);
+}
+
 void main() {
     vec2 resolution = vec2(resolution_x, resolution_y);
     vec2 uv = cogl_tex_coord_in[0].st;
@@ -933,7 +1116,7 @@ void main() {
         max(lensBand + gradientStep(resolution) + smoothZoneEarly,
             edgeFeather * 4.0),
         max(max(ao_radius, rim_width), outline_width + 1.0));
-    if (early_exit_enabled > 0.5 && debug_view < 0.5 && -d >= interiorThreshold) {
+    if (early_exit_enabled > 0.5 && debug_view < 0.5 && weather_mode < 2.5 && -d >= interiorThreshold) {
         vec2 uvFlat = stabilizedUV(uv, uv);
 
         // The same RGSS taps and spread as the full path away from the edge.
@@ -948,6 +1131,7 @@ void main() {
         flatRgb = applySCB(flatRgb, brightness, contrast, saturation);
         flatRgb = mix(flatRgb, activeTint, activeBaseStrength);
         flatRgb = mix(flatRgb, vec3(tint_r, tint_g, tint_b), tint_strength);
+        flatRgb = applyHaze(flatRgb);
 
         // Specular and sheen at N = (0, 0, 1): both reduce to the light's z,
         // and specMask to 0.65.
@@ -1045,11 +1229,58 @@ void main() {
     vec3 shadowColor = vec3(0.03, 0.04, 0.08);
 
 #ifdef LG_SHAPE_TEXTURE
-    vec2 gradH = shapeHeightGradient(local_pos, box_size, max_z, resolution);
+    vec2 gradH = shapeHeightGradient(local_pos, box_size, max_z, resolution,
+        weather_mode > 2.5 && weather_mode < 3.5 ? 3.0 : 0.5);
 #else
     vec2 gradH = heightGradient(local_pos, box_size, corner, lensBand, max_z * lensScale, resolution);
 #endif
+    if (lens_flip > 0.5) gradH = -gradH;
+
+    // The glass as a drop. How deep the drop goes from the edge is no more than the corner radius: beyond it the
+    // distance field has creases (the diagonals from the corners, the ridge down the middle), where its direction
+    // jumps and a refraction that followed it would draw a line. At the drop's top the surface is level, so it
+    // meets the flat glass smoothly.
+    vec2 lensGrad = gradH;
+    float dropReach = 1.0;
+    vec2 dropInward = vec2(0.0);
+    float dropRho = 0.0;
+    vec2 domeOut = vec2(0.0);
+    float domeZ = 0.0;
+    if (weather_mode > 2.5 && weather_mode < 3.5) {
+#ifdef LG_SHAPE_TEXTURE
+        // Digits have their own lens, softened so that it turns smoothly where strokes meet (the middle of a
+        // stroke is a crease of the distance field); water simply bends more.
+        dropReach = max(shape_band, 1.0);
+        gradH *= 2.4;
+        // A steeper rim would smear the picture over the stroke; the tilt stops at about 60 degrees.
+        gradH *= min(1.0, 1.7 / max(length(gradH), 1.0e-3));
+#else
+        dropReach = max(min(min(box_size.x, box_size.y), corner_radius * 0.9), 1.0);
+        vec2 sdStep = vec2(1.0, 0.0);
+        vec2 sdGrad = 0.5 * vec2(sdGlass(local_pos + sdStep.xy, box_size, corner) - sdGlass(local_pos - sdStep.xy, box_size, corner),
+                                 sdGlass(local_pos + sdStep.yx, box_size, corner) - sdGlass(local_pos - sdStep.yx, box_size, corner));
+        dropInward = -normalize(sdGrad + vec2(1.0e-5));
+        // The distance from the drop's middle, along the way in: 0 at the top, the reach at the edge.
+        // It eases in, so that the stretching starts gently well inside the edge and not at a line.
+        float rimT = 1.0 - clamp(-d / dropReach, 0.0, 1.0);
+        dropRho = dropReach * rimT * rimT * (3.0 - 2.0 * rimT);
+        // Over the whole glass the water also swells as a low dome, so it is round all through and not only at the
+        // edge. The dome is a paraboloid over the squircle |x/a|^4 + |y/b|^4 = 1 of the glass's box, which, unlike the
+        // distance field, has no crease anywhere. domeOut is how steeply it falls away outwards.
+        vec2 boxUnit = local_pos / box_size;
+        vec2 au = max(abs(boxUnit), vec2(1.0e-3));
+        float domeN = DOME_N;
+        float squircle = pow(pow(au.x, domeN) + pow(au.y, domeN), 1.0 / domeN);
+        float domeH = DOME_HEIGHT * min(box_size.x, box_size.y);
+        float gc = min(squircle, 1.1);
+        domeOut = 2.0 * domeH * gc * pow(au, vec2(domeN - 1.0)) * sign(boxUnit) / box_size / pow(squircle, domeN - 1.0);
+        domeZ = domeH * max(1.0 - gc * gc, 0.0);
+#endif
+    }
+
     vec3 normal = getNormal(gradH);
+    // The rim and the highlights keep the lens's own surface, as on any other glass; the drop's is only for the refraction.
+    vec3 lightNormal = getNormal(lensGrad);
 
     vec2 disp = getDisplacement(d, normal, resolution);
 
@@ -1073,6 +1304,84 @@ void main() {
     }
 
     disp = dispPx / max(resolution, vec2(1.0));
+
+    // Rain and frost. Under rain the edge's picture comes from the drop's own refraction; under frost
+    // the crystals scatter it.
+    float dropCover = 0.0;
+    float dropGlint = 0.0;
+    float beadShade = 0.0;
+    float frostCover = 0.0;
+    float frostVein = 0.0;
+    float iceLight = 0.0;
+    if (weather_mode > 2.5) {
+        if (weather_mode < 3.5) {
+#ifdef LG_SHAPE_TEXTURE
+            vec3 bent = refract(vec3(0.0, 0.0, -1.0), normal, WATER_ETA);
+            dispPx = bent.xy / max(-bent.z, 0.15) * (dropReach * 1.0);
+            dispPx *= min(1.0, 1.3 * dropReach / max(length(dispPx), 1.0e-3));
+#else
+            float contact = radians(drop_contact_deg > 1.0 ? drop_contact_deg : 125.0);
+            float sinContact = sin(contact);
+            // The widest part of the drop is as wide as the glass is deep at the reach: a cap's base when the
+            // drop is shallow, the middle of a bead.
+            float sphereR = contact < 1.5708 ? dropReach / max(sinContact, 0.2) : dropReach;
+            float rho = min(dropRho, dropReach * 0.999);
+            float sphereZ = sqrt(max(sphereR * sphereR - rho * rho, 1.0e-4));
+            float surfaceZ = max(-sphereR * cos(contact) + sphereZ, 0.0);
+            vec2 outward = -dropInward;
+            vec3 dropN = vec3(outward * rho, sphereZ) / sphereR;
+            // The edge's tilt and the dome's add as slopes.
+            dropN = normalize(vec3(dropN.xy + domeOut * dropN.z, dropN.z));
+            if (lens_flip > 0.5) dropN.xy = -dropN.xy;
+            vec3 bent = refract(vec3(0.0, 0.0, -1.0), dropN, WATER_ETA);
+            vec2 lateral = bent.xy / max(-bent.z, 0.12) * (surfaceZ + domeZ + DROP_BACK * sphereR);
+            // The picture is taken from behind the glass, so the ray is stopped at the glass's own edge.
+            vec2 landing = clamp(local_pos + lateral, -box_size * 0.97, box_size * 0.97);
+            dispPx = landing - local_pos;
+            // Drops on the glass, each refracting for itself.
+            vec2 beadSlope;
+            float beadDepth, beadCover, beadCaustic, beadShadow;
+            vec2 towardLight = vec2(cos(lightAngleRad), -sin(lightAngleRad));
+            waterDrops(pixel_coord, towardLight, beadSlope, beadDepth, beadCover, beadCaustic, beadShadow);
+            beadShade = -clamp(beadShadow, 0.0, 1.0) * 0.16;
+            if (beadCover > 0.0) {
+                vec3 beadN = normalize(vec3(beadSlope / max(beadCover, 0.05), 1.0));
+                if (lens_flip > 0.5) beadN.xy = -beadN.xy;
+                vec3 beadBent = refract(vec3(0.0, 0.0, -1.0), beadN, WATER_ETA);
+                dispPx += beadBent.xy / max(-beadBent.z, 0.12) * (beadDepth / max(beadCover, 0.05)) * beadCover;
+                dispPx = clamp(local_pos + dispPx, -box_size * 0.97, box_size * 0.97) - local_pos;
+                // Lit as water is, and clear in the middle: the rim goes dark where the water leans over it, but not on
+                // the side toward the light, where the sky glints in it; the light that enters on that side comes
+                // together as a bright cast on the far side; and there is a small hard glint.
+                vec3 half3 = normalize(vec3(towardLight * 0.5, 1.0));
+                float tilt = 1.0 - beadN.z;
+                float facing = max(dot(normalize(beadN.xy + vec2(1.0e-4)), towardLight), 0.0);
+                beadShade += -0.3 * pow(tilt, 1.6) * (1.0 - 0.8 * facing) * beadCover;
+                dropGlint += (pow(tilt, 2.5) * 0.4 * facing + pow(max(dot(beadN, half3), 0.0), 80.0) * 0.6) * beadCover;
+                dropGlint += min(beadCaustic, 1.0) * 0.26 * beadCover;
+            }
+#endif
+            dropCover = insideMask;
+        } else {
+            vec2 sun2 = vec2(cos(lightAngleRad), -sin(lightAngleRad));
+            float ridge, glow, crackCover, hazeCover;
+            vec2 tilt;
+            iceField(local_pos, sun2, ridge, tilt, glow, crackCover, hazeCover);
+            float edgeFrost = exp(-depthPx / (16.0 + 40.0 * weather_amount));
+            frostCover = clamp((edgeFrost * 0.45 + hazeCover * 0.5 + crackCover * 0.2) * (0.5 + 0.5 * weather_amount), 0.0, 1.0) * insideMask;
+            float cracks = frostCracks(local_pos) * crackCover * insideMask;
+            frostVein = glow * insideMask * 0.55 + cracks * 0.14;
+            // The needles bend what is behind them by the ridge's lean; the haze scatters it a little.
+            vec3 iceNormal = normalize(vec3(-tilt * 0.9, 1.0));
+            vec3 bentIce = refract(vec3(0.0, 0.0, -1.0), iceNormal, ICE_ETA);
+            vec2 scatter = (vec2(valueNoise(local_pos / 5.0), valueNoise(local_pos / 5.0 + 31.7)) - 0.5) * 5.0;
+            dispPx += bentIce.xy / max(-bentIce.z, 0.15) * 7.0 * insideMask + scatter * frostCover;
+            // A glint on the side of each needle that faces the sun.
+            vec3 sunDir3 = normalize(vec3(sun2, 0.7));
+            iceLight = pow(max(dot(reflect(-sunDir3, iceNormal), vec3(0.0, 0.0, 1.0)), 0.0), 18.0) * ridge * 0.7 * insideMask;
+        }
+        disp = dispPx / max(resolution, vec2(1.0));
+    }
 
     // How far the sample point moves per screen pixel, i.e. this pixel's
     // footprint in the source. Computed analytically, since dFdx/dFdy are not
@@ -1127,6 +1436,13 @@ void main() {
     // Not multiplied by insideMask: the final composite applies the coverage
     // once, and applying it twice darkens the antialiased edge.
     vec3 baseColor = insideBaseColor;
+    baseColor = applyHaze(baseColor);
+    baseColor *= 1.0 + beadShade;
+    if (weather_mode > 3.5) {
+        vec3 ice = vec3(0.90, 0.95, 1.0);
+        baseColor = mix(baseColor, ice, frostCover * frost_white);
+        baseColor += ice * frostVein * (0.15 + 0.25 * clamp(frost_white / 0.07, 0.0, 1.0));
+    }
 
     // Inner shadow: darkest at the edge, gone ao_radius px inward. It is
     // applied below, once the rim light is known.
@@ -1134,7 +1450,7 @@ void main() {
 
     vec3 lightDir = normalize(vec3(cos(lightAngleRad), sin(lightAngleRad), 0.38));
     vec3 viewDir = vec3(0.0, 0.0, 1.0);
-    vec3 reflectDir = reflect(-lightDir, normal);
+    vec3 reflectDir = reflect(-lightDir, lightNormal);
     float response = 1.0;
 
     // The rim band. The width is kept above 0 for smoothstep(), and the step()
@@ -1142,9 +1458,9 @@ void main() {
     float safeRimWidth = max(rim_width, 0.001);
     float edgeBand = (1.0 - smoothstep(0.0, safeRimWidth, abs(d))) * step(0.0005, rim_width);
 
-    float rimDot = 1.0 - max(dot(normal, viewDir), 0.0);
+    float rimDot = 1.0 - max(dot(lightNormal, viewDir), 0.0);
     float rimFresnel = pow(max(rimDot, 0.0), max(rim_power, 0.001));
-    float lightMask = pow(abs(dot(normal, lightDir)), max(rim_directional_power, 1.0));
+    float lightMask = pow(abs(dot(lightNormal, lightDir)), max(rim_directional_power, 1.0));
 
     // The inner shadow falls where the rim light does not, as on macOS. With
     // the surface light off it runs all the way round.
@@ -1163,14 +1479,27 @@ void main() {
 
     float idleRim = edgeBand * 0.008;
 
-    float sheenFacing = max(dot(normal, lightDir), 0.0);
+    float sheenFacing = max(dot(lightNormal, lightDir), 0.0);
     float surfaceSheen = pow(sheenFacing, 1.65);
     surfaceSheen *= mix(1.0, 0.55, edgeBand);
     float sheenLight = surfaceSheen * sheen_intensity;
 
     float alpha = insideMask;
 
-    float addedLight = (specularLight + finalRimLight + idleRim + sheenLight) * surface_light_enabled;
+    // A single soft reflection on the side the light comes from, not a line along the edge: a ridge's highlight
+    // would run the whole length of a straight edge.
+    float dropLight = 0.0;
+#ifndef LG_SHAPE_TEXTURE
+    if (dropCover > 0.0) {
+        vec2 towardLight = vec2(cos(lightAngleRad), -sin(lightAngleRad));
+        vec2 spotAt = towardLight * box_size * 0.8;
+        float spotR = max(min(box_size.x, box_size.y) * 0.35, 4.0);
+        vec2 off = local_pos - spotAt;
+        dropLight = exp(-dot(off, off) / (spotR * spotR)) * 0.14 * dropCover;
+    }
+    dropLight += dropGlint * dropCover;
+#endif
+    float addedLight = (specularLight + finalRimLight + idleRim + sheenLight) * surface_light_enabled + dropLight + iceLight;
 
     // Screen blend, which cannot blow out a white background the way adding
     // does.

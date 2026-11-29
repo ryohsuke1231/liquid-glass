@@ -57,6 +57,8 @@ export function parseSettings(settings, text) {
 export class Branch {
   constructor(parent, { fold = true } = {}) {
     this._rows = [];
+    // Rows that show only while their condition holds, as well as while the branch is open.
+    this._when = new Map();
     this._open = true;
     this._enabled = true;
     this._arrow = null;
@@ -70,11 +72,17 @@ export class Branch {
     this._update();
   }
 
-  add(row) {
+  add(row, when = null) {
     row.add_css_class('lg-branch');
     this._rows.push(row);
+    if (when) this._when.set(row, when);
     this._update();
     return row;
+  }
+
+  /** Shows and hides the rows again, after what their conditions look at changed. */
+  refresh() {
+    this._update();
   }
 
   // Whether the switch row's setting is on: the rows and the arrow go away when it is not.
@@ -85,7 +93,7 @@ export class Branch {
 
   _update() {
     const shown = this._enabled && this._open;
-    for (const row of this._rows) row.visible = shown;
+    for (const row of this._rows) row.visible = shown && (this._when.get(row)?.() ?? true);
     if (!this._arrow) return;
     this._arrow.visible = this._enabled;
     this._arrow.icon_name = this._open ? 'pan-down-symbolic' : 'pan-end-symbolic';

@@ -23,7 +23,7 @@
 //              widgets, the glass clock and the launcher, on a photo wallpaper
 //              ($LG_DRV_WALLPAPER); LG_DRV_FEATURES picks parts (comma
 //              separated: morph, topbar, widgets, clock, launcher; default all;
-//              also morphtrace, qssub, clockshot, clockdepth (the clock behind the wallpaper; needs the models), clockkeys (the arrow keys while the clock is edited), media, guides, launcherpointer,
+//              also morphtrace, qssub, clockshot, clockdepth (the clock behind the wallpaper; needs the models), clockkeys (the arrow keys while the clock is edited), clockedge (the clock pushed past the screen's edges), sky (the glass under the sun, the weather and an inward lens), skytext (the top bar's adaptive text colour under each weather), wallchange (the wallpaper changed while the clock and the widgets are shown), media, guides, launcherpointer,
 //              launchercolor, iconstyle, iconglass, workspaces, fullshot, popupfreeze, redrawclip, prefshover, bannerintro, stalefreeze, dockgrow, dockhover, dockbar, nanrelay, notifstack (LG_DRV_LIGHT as for scale, LG_DRV_STACK notifications); fullshot to prefshover and the last three need LG_DTD_DIR; qsheight, the calendar matched
 //              to Quick Settings' height; qsflicker, the Quick Settings glass rect while adaptive colour samples;
 //              adaptiveoff, adaptive colour turned off and on while each surface is shown);
@@ -2415,6 +2415,43 @@ export default class LgDriver extends Extension {
   // (and its Show Apps button), in each look, with an application left out
   // and with only one let in, while the launch animation's clone draws an
   // icon, and in the launcher's results; then nothing is left once switched off.
+  // The app grid opened: per frame, how many of its icons are on screen without the glass style.
+  async _gridFlash(settings, m) {
+    settings.set_boolean('output-logs', true);
+    settings.set_boolean('enable-launcher', true);
+    await sleep(Number(GLib.getenv('LG_DRV_GRID_PRE') ?? 3000));
+    const EFFECT = 'liquid-glass-icon-style';
+    const appOf = icon => {
+      for (let a = icon.get_parent(); a; a = a.get_parent()) {
+        if (a.app instanceof Shell.App) return a.app.get_id();
+      }
+      return null;
+    };
+    const grid = Main.overview._overview.controls._appDisplay;
+    const mapped = () => findActors(grid, a => a instanceof St.Icon && appOf(a) && a.mapped);
+    const frames = [];
+    let running = true;
+    const tick = () => {
+      if (!running) return GLib.SOURCE_REMOVE;
+      const icons = mapped();
+      frames.push(`${Math.round(GLib.get_monotonic_time() / 1000) % 100000}ms:${icons.filter(i => !i.get_effect(EFFECT) && i.opacity > 0).length}/${icons.length}`);
+      return GLib.SOURCE_CONTINUE;
+    };
+    for (const round of [1, 2]) {
+      frames.length = 0;
+      running = true;
+      const id = global.stage.connect('after-paint', tick);
+      Main.overview.showApps();
+      await sleep(Number(GLib.getenv('LG_DRV_GRID_WAIT') ?? 2500));
+      running = false;
+      global.stage.disconnect(id);
+      log(`gridflash round ${round}: ${frames.join(' ')}`);
+      await shot(`gridflash-${round}`, [m.x, m.y, m.width, m.height]);
+      Main.overview.hide();
+      await sleep(2000);
+    }
+  }
+
   async _iconStyle(settings, m) {
     const EFFECT = 'liquid-glass-icon-style';
     const dock = findActor(Main.layoutManager.uiGroup, 'dashtodockDashContainer');
@@ -3874,6 +3911,190 @@ export default class LgDriver extends Extension {
       await sleep(500);
       log(`clockkeys: frame gone ${layer._edit === null ? 'OK' : 'NG'}; size=${settings.get_int('glass-clock-size')} stretch=${settings.get_double('glass-clock-stretch')} height=${settings.get_double('glass-clock-height')}`);
     }
+    if (parts.includes('clockedge')) {
+      // The clock pushed past each edge of the screen, with and without the date: where it ends up (1 px of its
+      // shown part stays on screen) and a shot of the screen.
+      const {itemRect} = await this._lgModule('desktop/desktopLayer.js');
+      (await this._lgModule('desktop/clock.js')).GlassClock.prototype._timeText = () => '12:34';
+      settings.set_boolean('enable-glass-clock', true);
+      await sleep(3000);
+      const lg = Extension.lookupByUUID(LG_UUID);
+      const layer = lg.stateObj?._desktopLayer ?? lg._desktopLayer;
+      for (const date of [false, true]) {
+        settings.set_boolean('glass-clock-show-date', date);
+        for (const [name, at] of [['halfleft', [0, 0.5]], ['halftop', [0.5, 0]], ['left', [-3, 0.5]], ['right', [4, 0.5]], ['top', [0.5, -3]], ['bottom', [0.5, 4]], ['corner', [4, 4]]]) {
+          settings.set_string('desktop-item-positions', JSON.stringify({clock: at}));
+          await sleep(1500);
+          const r = itemRect(layer._items.get('clock'));
+          const inside = Math.min(r.x + r.width, m.x + m.width) - Math.max(r.x, m.x);
+          const insideY = Math.min(r.y + r.height, m.y + m.height) - Math.max(r.y, m.y);
+          log(`clockedge: date=${date} ${name} rect=[${[r.x, r.y, r.width, r.height].map(Math.round)}] shown=${inside.toFixed(1)}x${insideY.toFixed(1)} ${inside >= 0.9 && insideY >= 0.9 && (inside < r.width || insideY < r.height || name.startsWith('half')) ? 'OK' : 'NG'}`);
+          await shot(`clockedge-${date ? 'date' : 'plain'}-${name}`, [m.x, m.y, m.width, m.height]);
+        }
+      }
+      settings.set_string('desktop-item-positions', '{}');
+    }
+    if (parts.includes('sky')) {
+      // The glass under the sky: the sun at several hours and each weather, on the clock and the dock, and the lens
+      // turned inward. The place is Kitakata; the time is set by patching SkyGlass._now.
+      settings.set_boolean('output-logs', true);
+      (await this._lgModule('desktop/clock.js')).GlassClock.prototype._timeText = () => '12:34';
+      settings.set_boolean('glass-clock-show-date', false);
+      settings.set_string('glass-clock-position', 'center');
+      settings.set_int('glass-clock-size', Number(GLib.getenv('LG_DRV_CLOCK_SIZE') ?? 240));
+      settings.set_boolean('enable-glass-clock', true);
+      settings.set_value('weather-place', new GLib.Variant('(sdd)', ['Kitakata', 37.65, 139.87]));
+      const {SkyGlass} = await this._lgModule('sky/skyGlass.js');
+      const lg = Extension.lookupByUUID(LG_UUID);
+      const sky = lg.stateObj?._skyGlass ?? lg._skyGlass;
+      await sleep(3000);
+      let time = Date.UTC(2026, 10, 27, 3, 0);
+      SkyGlass.prototype._now = () => time;
+      settings.set_boolean('sky-glass-enabled', true);
+      const clock = findActor(global.window_group, 'liquid-glass-desktop-clock');
+      const cases = [
+        ['noon-clear', [3, 0], 'clear'], ['noon-cloudy', [3, 0], 'cloudy'], ['noon-rain', [3, 0], 'rain'],
+        ['noon-snow', [3, 0], 'snow'], ['morning-clear', [21, 30], 'clear'], ['sunset-clear', [7, 30], 'clear'],
+        ['sunset-rain', [7, 30], 'rain'], ['night-clear', [14, 0], 'clear'], ['evening-2036', [11, 36], 'clear'],
+      ];
+      const {UniformState} = await this._lgModule('rendering/glassRenderer.js');
+      const refresh = UniformState.prototype.refreshLook;
+      let applied = [];
+      UniformState.prototype.refreshLook = function() {
+        refresh.call(this);
+        applied.push(`${this._appliedUniforms.get('tint_strength')?.toFixed(2)}/${this._appliedUniforms.get('tint_r')?.toFixed(2)}/${this._appliedUniforms.get('weather_mode')}`);
+      };
+      for (const [name, [h, min], kind] of cases) {
+        time = Date.UTC(2026, 10, name.startsWith('morning') ? 26 : 27, h, min);
+        settings.set_string('sky-glass-weather-source', kind);
+        sky._update();
+        await sleep(1500);
+        const [x, y] = clock.get_transformed_position();
+        const [w, hgt] = clock.get_transformed_size();
+        await shot(`sky-${name}`, [m.x, m.y, m.width, m.height]);
+        log(`sky: ${name} done; ${applied.length} glasses refreshed: ${[...new Set(applied)].join(' ')}`);
+        applied = [];
+      }
+      settings.set_string('sky-glass-weather-source', 'clear');
+      settings.set_boolean('sky-glass-enabled', false);
+      settings.set_boolean('glass-lens-inward', true);
+      await sleep(1500);
+      await shot('sky-lens-inward', [m.x, m.y, m.width, m.height]);
+      settings.set_boolean('glass-lens-inward', false);
+      await sleep(500);
+      await shot('sky-off', [m.x, m.y, m.width, m.height]);
+      log('sky: finished');
+    }
+    if (parts.includes('skytext')) {
+      // The adaptive text colour of the top bar under each weather, over a bright wallpaper ($LG_DRV_WALLPAPER): how often it
+      // changes during $LG_DRV_SKY_WAIT ms each. The place is Kitakata and the hour 22:00 there.
+      settings.set_boolean('output-logs', true);
+      settings.set_string('top-bar-style', 'pill');
+      settings.set_boolean('top-bar-enable-adaptive-text-color', true);
+      settings.set_value('weather-place', new GLib.Variant('(sdd)', ['Kitakata', 37.65, 139.87]));
+      const {SkyGlass} = await this._lgModule('sky/skyGlass.js');
+      const lg = Extension.lookupByUUID(LG_UUID);
+      const sky = lg.stateObj?._skyGlass ?? lg._skyGlass;
+      const time = Date.UTC(2026, 10, 27, 13, 0);
+      SkyGlass.prototype._now = () => time;
+      await sleep(4000);
+      settings.set_boolean('sky-glass-enabled', true);
+      // $LG_DRV_DROP is the raindrop shape, $LG_DRV_INWARD=1 turns the lens inward.
+      if (GLib.getenv('LG_DRV_DROP')) settings.set_string('sky-glass-drop-shape', GLib.getenv('LG_DRV_DROP'));
+      if (GLib.getenv('LG_DRV_INWARD')) settings.set_boolean('glass-lens-inward', true);
+      for (const kind of (GLib.getenv('LG_DRV_SKY_KINDS') ?? 'clear,cloudy,rain,snow').split(',')) {
+        settings.set_string('sky-glass-weather-source', kind);
+        log(`skytext: begin ${kind}`);
+        await sleep(Number(GLib.getenv('LG_DRV_SKY_WAIT') ?? 20000));
+        await shot(`skytext-${kind}`, [m.x, m.y, m.width, m.height]);
+        log(`skytext: end ${kind}`);
+      }
+      settings.set_boolean('sky-glass-enabled', false);
+    }
+    if (parts.includes('skydusk')) {
+      // The sky through an evening, a few minutes a second ($LG_DRV_SKY_KINDS, default snow): how often the top bar's
+      // text colour changes as the tint moves.
+      settings.set_boolean('output-logs', true);
+      settings.set_string('top-bar-style', 'pill');
+      settings.set_boolean('top-bar-enable-adaptive-text-color', true);
+      settings.set_value('weather-place', new GLib.Variant('(sdd)', ['Kitakata', 37.65, 139.87]));
+      const {SkyGlass} = await this._lgModule('sky/skyGlass.js');
+      const lg = Extension.lookupByUUID(LG_UUID);
+      const sky = lg.stateObj?._skyGlass ?? lg._skyGlass;
+      let time = Date.UTC(2026, 10, 27, 5, 0);
+      SkyGlass.prototype._now = () => time;
+      await sleep(4000);
+      settings.set_boolean('sky-glass-enabled', true);
+      for (const kind of (GLib.getenv('LG_DRV_SKY_KINDS') ?? 'snow').split(',')) {
+        settings.set_string('sky-glass-weather-source', kind);
+        log(`skydusk: begin ${kind}`);
+        for (time = Date.UTC(2026, 10, 27, 5, 0); time < Date.UTC(2026, 10, 27, 12, 0); time += 120000) {
+          sky._update();
+          await sleep(300);
+        }
+        log(`skydusk: end ${kind}`);
+      }
+    }
+    if (parts.includes('skymenu')) {
+      // The calendar menu opened under each weather ($LG_DRV_SKY_KINDS, default snow): its text colours, over a bright wallpaper.
+      settings.set_boolean('output-logs', true);
+      settings.set_value('weather-place', new GLib.Variant('(sdd)', ['Kitakata', 37.65, 139.87]));
+      const {SkyGlass} = await this._lgModule('sky/skyGlass.js');
+      SkyGlass.prototype._now = () => Date.UTC(2026, 10, 27, 13, 0);
+      await sleep(4000);
+      settings.set_boolean('sky-glass-enabled', true);
+      const menu = Main.panel.statusArea.dateMenu.menu;
+      for (const kind of (GLib.getenv('LG_DRV_SKY_KINDS') ?? 'snow').split(',')) {
+        settings.set_string('sky-glass-weather-source', kind);
+        await sleep(2000);
+        log(`skymenu: open ${kind}`);
+        menu.open(true);
+        await sleep(Number(GLib.getenv('LG_DRV_SKY_WAIT') ?? 8000));
+        await shot(`skymenu-${kind}`, [m.x, m.y, m.width, m.height]);
+        if (GLib.getenv('LG_DRV_SKY_SERIES')) {
+          for (let i = 1; i <= Number(GLib.getenv('LG_DRV_SKY_SERIES')); i++) {
+            await sleep(Number(GLib.getenv('LG_DRV_SKY_STEP') ?? 1500));
+            await shot(`skymenu-${kind}-${i}`, [m.x, m.y, m.width, m.height]);
+          }
+        }
+        menu.close(false);
+        log(`skymenu: closed ${kind}`);
+        await sleep(2000);
+      }
+    }
+    if (parts.includes('wallchange')) {
+      // The wallpaper changed twice ($LG_DRV_WALLPAPER, then $LG_DRV_WALLPAPER2): the glass of the clock and the widgets
+      // has to show the new one. Reports the mean colour under the weather widget and the clock after each change.
+      (await this._lgModule('desktop/clock.js')).GlassClock.prototype._timeText = () => '12:34';
+      settings.set_boolean('glass-clock-show-date', false);
+      settings.set_boolean('enable-glass-clock', true);
+      settings.set_strv('desktop-widgets', ['weather', 'events']);
+      settings.set_boolean('enable-desktop-widgets', true);
+      const bg = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
+      const setWallpaper = path => {
+        for (const key of ['picture-uri', 'picture-uri-dark']) bg.set_string(key, `file://${path}`);
+        bg.set_string('picture-options', 'zoom');
+      };
+      const mean = async (name, actor) => {
+        const [x, y] = actor.get_transformed_position();
+        const [w, h] = actor.get_transformed_size();
+        const file = `${GLib.getenv('LG_SPIKE_OUT')}/wallchange-${name}.png`;
+        await shot(`wallchange-${name}`, [x, y, w, h]);
+        return file;
+      };
+      // With $LG_DRV_WINDOW=1 a window sits over part of the clock while the wallpaper changes.
+      let win = null;
+      if (GLib.getenv('LG_DRV_WINDOW')) {
+        win = await this._spawn(['foot', '-T', 'lgdrv-w'], 'lgdrv-w');
+        win?.win.move_resize_frame(true, 1000, 300, 500, 400);
+      }
+      for (const [tag, path] of [['a', GLib.getenv('LG_DRV_WALLPAPER')], ['b', GLib.getenv('LG_DRV_WALLPAPER2')], ['a2', GLib.getenv('LG_DRV_WALLPAPER')]]) {
+        setWallpaper(path);
+        await sleep(5000);
+        await shot(`wallchange-${tag}`, [m.x, m.y, m.width, m.height]);
+        log(`wallchange: ${tag} shot`);
+      }
+    }
     if (parts.includes('clockdepth')) {
       // The clock standing behind what is near in the wallpaper ($LG_DRV_WALLPAPER): before and after the
       // analysis, at each of $LG_DRV_CLOCK_AT ("x:y;x:y", its center as fractions of the work area).
@@ -4242,6 +4463,8 @@ export default class LgDriver extends Extension {
       await this._iconStyle(settings, m);
     if (parts.includes('iconglass'))
       await this._iconGlass(settings, m);
+    if (parts.includes('gridflash'))
+      await this._gridFlash(settings, m);
     if (parts.includes('fullshot'))
       await this._fullShot(settings, m);
     if (parts.includes('popupfreeze'))

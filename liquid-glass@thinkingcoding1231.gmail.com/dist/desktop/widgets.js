@@ -152,6 +152,10 @@ export class GlassCard {
         return [0, 0, ...this.size()];
     }
 
+    refreshBackdrop(ms) {
+        this.glass.keepFresh(ms);
+    }
+
     sync() {
         const shown = this.shown;
         this.actor.visible = shown;

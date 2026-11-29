@@ -628,6 +628,40 @@ function addClock(page, controls) {
   controls.watch(['enable-glass-clock'], () => { details.enabled = show.active; });
 }
 
+function addSky(page, controls) {
+  const group = controls.group(page, 'Sky and weather',
+    'Experimental. The glass follows the sky outside. The sun and the sky\'s colour are worked out on this computer; ' +
+    'the weather comes from Open-Meteo.com, which is sent the place\'s coordinates, unless you pick a weather yourself.');
+  const enabled = controls.toggle(group, 'Follow the sky', 'sky-glass-enabled');
+  const details = new Branch(enabled);
+  details.add(controls.toggle(group, 'Light from the sun', 'sky-glass-sunlight',
+    'The rim light comes from where the sun is: from the left in the morning, from above at noon, from the right in the evening'));
+  details.add(controls.toggle(group, 'Sky-colored tint', 'sky-glass-tint', 'Replaces the tint of every glass'));
+  details.add(controls.toggle(group, 'Show the weather', 'sky-glass-weather',
+    'Clear glass is vivid, cloudy glass grey, rainy glass has drops, snowy glass is frosted'));
+  details.add(controls.choice(group, 'Weather', [
+    { title: 'Current weather', patch: { 'sky-glass-weather-source': 'auto' } },
+    { title: 'Always clear', patch: { 'sky-glass-weather-source': 'clear' } },
+    { title: 'Always cloudy', patch: { 'sky-glass-weather-source': 'cloudy' } },
+    { title: 'Always rain', patch: { 'sky-glass-weather-source': 'rain' } },
+    { title: 'Always snow', patch: { 'sky-glass-weather-source': 'snow' } },
+  ], '', false));
+  const snowTint = controls.number(group, 'Snow white tint', ['sky-glass-snow-tint'], 0, 0.5, 0.01,
+    'How white the glass is made by frost', { slider: true });
+  details.add(snowTint, () => controls.settings.get_string('sky-glass-weather-source') === 'snow');
+  const cloudGrey = controls.number(group, 'Cloud grey', ['sky-glass-cloud-grey'], 0, 1, 0.05,
+    'How grey, veiled and blurred the glass is under cloud', { slider: true });
+  details.add(cloudGrey, () => controls.settings.get_string('sky-glass-weather-source') === 'cloudy');
+  controls.watch(['sky-glass-weather-source'], () => details.refresh());
+  details.add(controls.choice(group, 'Raindrop shape', [
+    { title: 'Bead', patch: { 'sky-glass-drop-shape': 'bead' } },
+    { title: 'Half sphere', patch: { 'sky-glass-drop-shape': 'half' } },
+    { title: 'Flat cap', patch: { 'sky-glass-drop-shape': 'shallow' } },
+  ], 'Under rain the glass is a drop of water; the Lens setting on the Rendering page turns it inside out', false));
+  for (const row of weatherPlaceRows(group, controls)) details.add(row);
+  controls.watch(['sky-glass-enabled'], () => { details.enabled = enabled.active; });
+}
+
 function addWidgets(page, controls) {
   const settings = controls.settings;
   const group = controls.group(page, 'Widgets',
@@ -1100,6 +1134,10 @@ export function buildPreferences(window, settings) {
 
   const rendering = controls.group(advanced, 'Rendering');
   controls.choice(rendering, 'Quality', QUALITY);
+  controls.choice(rendering, 'Lens', [
+    { title: 'Outward', patch: { 'glass-lens-inward': false } },
+    { title: 'Inward', patch: { 'glass-lens-inward': true } },
+  ], 'Whether the glass bulges out or dips in at its edge', false);
   controls.number(rendering, 'Refraction', ['glass-displacement-scale'], 0, 200, 1, '', { slider: true });
   controls.number(rendering, 'Edge light', ['glass-rim-intensity'], 0, 5, 0.1, '', { slider: true });
   controls.choice(rendering, 'Shadows', [
@@ -1109,6 +1147,7 @@ export function buildPreferences(window, settings) {
   ]);
   controls.number(rendering, 'Edge shading', ['glass-ao-intensity'], 0, 1, 0.05, '', { slider: true });
 
+  addSky(desktop, controls);
   addClock(desktop, controls);
   addWidgets(desktop, controls);
   addWorkspaces(desktop, controls);

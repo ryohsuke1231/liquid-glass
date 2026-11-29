@@ -101,6 +101,7 @@ export class IconStyler {
     _scanId = 0;
     _prepareId = 0;
     _installedId = 0;
+    _showingId = 0;
     _notification = null;
     _settingsIds = [];
     _themeId = 0;
@@ -147,6 +148,7 @@ export class IconStyler {
         });
         this._installedId = Shell.AppSystem.get_default().connect('installed-changed', () => this._prepareSoon());
         this._unwatchAccent = watchAccentColor(() => this._recolorAll());
+        this._showingId = Main.overview.connect('showing', () => this._preload());
         this._watch(Main.overview._overview.controls._appDisplay, 'app-grid');
         this._prepareSoon();
     }
@@ -162,6 +164,9 @@ export class IconStyler {
         if (this._installedId)
             Shell.AppSystem.get_default().disconnect(this._installedId);
         this._installedId = 0;
+        if (this._showingId)
+            Main.overview.disconnect(this._showingId);
+        this._showingId = 0;
         if (this._prepareId)
             GLib.Source.remove(this._prepareId);
         this._prepareId = 0;
@@ -236,7 +241,8 @@ export class IconStyler {
         }
         if (!watched.has(actor)) {
             watched.set(actor, [
-                actor.connect('child-added', () => this._scanSoon()),
+                // At once, so that an icon is not drawn unstyled in the frame that adds it.
+                actor.connect('child-added', (_actor, child) => this._scan(child, root, surface, watched)),
                 actor.connect('destroy', () => watched.delete(actor)),
             ]);
         }
@@ -261,7 +267,7 @@ export class IconStyler {
                 }
             }
             this._styled.set(icon, {
-                appId, surface, root, host, backdropHost: null, effect: null, serial: 0,
+                appId, surface, root, host, backdropHost: null, effect: null, serial: 0, hidden: false,
                 ids: [icon.connect('destroy', () => this._dropIcon(icon)), icon.connect('notify::gicon', restyle),
                     icon.connect('notify::fallback-gicon', restyle)],
             });
@@ -423,6 +429,21 @@ export class IconStyler {
         this._maps.prepare(files);
     }
 
+    // The overview is opening, and the app grid is a step from it: its icons' maps are read now, so that they are
+    // there when the icons are.
+    _preload() {
+        if (!this._settings.get_boolean('icon-style-app-grid'))
+            return;
+        const fallback = new Gio.ThemedIcon({ name: FALLBACK_ICON });
+        for (const info of Shell.AppSystem.get_default().get_installed()) {
+            if (!info.should_show() || !this._wantedApp(info.get_id() ?? ''))
+                continue;
+            const file = this._fileOf([info.get_icon(), fallback]);
+            if (file)
+                this._maps.get(file).catch(() => { });
+        }
+    }
+
     _notify(busy) {
         this._notification?.destroy();
         this._notification = null;
@@ -471,17 +492,33 @@ export class IconStyler {
             this._applyMaps(icon, styled, textures, this._shaderSource);
             return;
         }
+        // The first time an icon is shown its map has to be read; until then it is not drawn at all, rather than
+        // drawn as it is first.
+        if (!styled.hidden && !styled.effect) {
+            styled.hidden = true;
+            icon.opacity = 0;
+        }
         Promise.all([this._maps.get(file), this._shader]).then(([maps, shader]) => {
             if (this._styled.get(icon) !== styled || styled.serial !== serial)
                 return;
             this._applyMaps(icon, styled, maps, shader);
         }).catch(e => {
+            if (this._styled.get(icon) === styled)
+                this._reveal(icon, styled);
             if (!(e instanceof GLib.Error && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)))
                 this._logger.log(`[Liquid Glass] Could not style the icon of ${styled.appId}: ${e}`);
         });
     }
 
+    _reveal(icon, styled) {
+        if (!styled.hidden)
+            return;
+        styled.hidden = false;
+        icon.opacity = 255;
+    }
+
     _applyMaps(icon, styled, textures, shader) {
+        this._reveal(icon, styled);
         const clear = this._settings.get_string('icon-style-mode') === 'clear';
         let pipeline;
         if (clear)
@@ -515,6 +552,7 @@ export class IconStyler {
     }
 
     _unstyle(icon, styled) {
+        this._reveal(icon, styled);
         this._leaveHost(icon, styled);
         if (!styled.effect)
             return;

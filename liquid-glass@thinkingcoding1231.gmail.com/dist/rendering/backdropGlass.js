@@ -244,7 +244,7 @@ export const GlassActor = GObject.registerClass(class GlassActor extends Clutter
     }
 
     get uniformValues() {
-        return this._renderer.uniforms.values;
+        return this._renderer.uniforms.shownValues;
     }
 
     /**
@@ -376,6 +376,8 @@ export const BackdropGlass = GObject.registerClass(paintNodeWithContext(class Ba
         this._redraws = new RedrawCounter();
         this.add_effect(this._redraws);
         this._refreshId = 0;
+        this._freshUntil = 0;
+        this._freshId = 0;
         this._wasPainted = false;
         this._serialAtMap = 0;
         this._underWindows = params.underWindows ?? false;
@@ -446,7 +448,8 @@ export const BackdropGlass = GObject.registerClass(paintNodeWithContext(class Ba
         // off. The last copy is kept meanwhile, and the area is copied again
         // once no window is over it.
         const covered = this._underWindows && windowMayCover(this, stageRect);
-        const { copy, missed, fresh, spared } = this._copier.take(this, root, paintContext, stageRect, covered, this._redraws.count);
+        const keep = covered && GLib.get_monotonic_time() >= this._freshUntil;
+        const { copy, missed, fresh, spared } = this._copier.take(this, root, paintContext, stageRect, keep, this._redraws.count);
         if (spared)
             this._refreshLater();
         if (covered)
@@ -472,6 +475,24 @@ export const BackdropGlass = GObject.registerClass(paintNodeWithContext(class Ba
                 blurRect: blurRect.map(round),
                 compositeRect: compositeRect.map(round),
             };
+        });
+    }
+
+    /**
+     * Takes new copies of the backdrop for the next `ms` ms even where a window may cover the glass, which would
+     * otherwise keep the old one: for when the wallpaper changes, which the part of the glass that no window
+     * covers has to show. The part under the window is not drawn by mutter and holds what was there before, so the
+     * copy is taken again once the window has moved off.
+     */
+    keepFresh(ms) {
+        this._freshUntil = GLib.get_monotonic_time() + ms * 1000;
+        this._relays.redrawArea();
+        if (this._freshId)
+            GLib.Source.remove(this._freshId);
+        this._freshId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms + 50, () => {
+            this._freshId = 0;
+            this._relays.redrawArea();
+            return GLib.SOURCE_REMOVE;
         });
     }
 
@@ -512,6 +533,10 @@ export const BackdropGlass = GObject.registerClass(paintNodeWithContext(class Ba
         if (this._refreshId) {
             GLib.Source.remove(this._refreshId);
             this._refreshId = 0;
+        }
+        if (this._freshId) {
+            GLib.Source.remove(this._freshId);
+            this._freshId = 0;
         }
         super.cleanup();
         this._relays.clear();

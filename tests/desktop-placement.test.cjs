@@ -101,3 +101,21 @@ test('an arrow key moves the rect, stretches it one way about its center, or sca
   assert.equal(placement.keyEditRect(rect, 1, 0, 'scale', 48), null, 'left and right do not scale');
   assert.equal(placement.keyEditRect({ x: 0, y: 0, width: 60, height: 48 }, 0, 1, 'scale', 48), null, 'not below the minimum');
 });
+
+test('an item with a reach may leave the work area, keeping 1 px of its shown part inside', () => {
+  const area = { x: 0, y: 32, width: 1920, height: 1048 };
+  const reach = { bounds: [40, 30, 500, 200], px: 1 };
+  const size = [580, 260];
+  assert.deepEqual(placement.placeAtFraction([-5, -5], area, size, reach), [1 - 540, 32 + 1 - 230]);
+  assert.deepEqual(placement.placeAtFraction([9, 9], area, size, reach), [1919 - 40, 1080 - 1 - 30]);
+  const [fx, fy] = placement.fractionOf([-400, 900], area, size, reach);
+  assert.deepEqual(placement.placeAtFraction([fx, fy], area, size, reach), [-400, 900]);
+  assert.ok(fx < 0.5);
+});
+
+test('a column headed by an item with a reach keeps it off the edge', () => {
+  const area = { x: 0, y: 0, width: 1000, height: 800 };
+  const reach = { bounds: [0, 0, 300, 100], px: 1 };
+  const [pos] = placement.stackColumns([{ saved: { x: 10, y: -90, width: 300, height: 100 }, size: [300, 100], shown: true, reach }], area);
+  assert.deepEqual(pos, [10, -90]);
+});

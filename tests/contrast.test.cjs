@@ -828,3 +828,14 @@ test('text a menu adds after opening takes the menu colour before it is drawn', 
   laters.pending.shift()();
   assert.equal(sampled, true, 'with no colour yet, the new items are sampled at once');
 });
+
+test('the sky look is part of what the text is measured against', () => {
+  // The look's values are read through shownValues, so a sky tint and a weather veil reach the tone.
+  const clear = toneWith({ tint_r: 0.1, tint_g: 0.1, tint_b: 0.1, tint_strength: 0.3 });
+  const night = tonedLuminance(200, 200, 200, clear);
+  assert.ok(night < tonedLuminance(200, 200, 200, plainTone));
+  const veiled = toneWith({ weather_mode: 2, weather_haze: 0.3 });
+  assert.ok(tonedLuminance(20, 20, 20, veiled) > tonedLuminance(20, 20, 20, plainTone));
+  const snow = toneWith({ weather_mode: 4, weather_haze: 0.12 });
+  assert.ok(tonedLuminance(20, 20, 20, snow) > tonedLuminance(20, 20, 20, plainTone) * 2);
+});

@@ -16,6 +16,7 @@
 #   LG_FAVORITES      the dock's favorite-apps, a GVariant list (e.g. "['kitty.desktop']")
 #   LG_BENCH=1        also enable tools/perf/lg-bench@liquid-glass.test
 #   LG_SHELL_TIMEOUT  seconds before the shell is killed (default: 180)
+#   LG_DCONF_LOAD     a `dconf dump /org/gnome/shell/extensions/liquid-glass/` file to load into the session's settings
 #   LG_X11=1          run an X11 session on Xvfb instead (GNOME 48 and older)
 #   LG_NESTED=1       run as a window on the desktop's X display (--nested, GNOME 48 and
 #                     older), drawn by the real GPU with buffer age, unlike --headless;
@@ -109,6 +110,7 @@ done
 dbus-run-session -- bash -c "
   gsettings set org.gnome.shell enabled-extensions \"['$drv_uuid', '$dtd_uuid', '$lg_uuid'$extra]\"
   gsettings set org.gnome.shell disable-user-extensions false
+  [ -n \"\${LG_DCONF_LOAD:-}\" ] && dconf load /org/gnome/shell/extensions/liquid-glass/ < \"\$LG_DCONF_LOAD\" || true
   [ -n \"\${LG_FAVORITES:-}\" ] && gsettings set org.gnome.shell favorite-apps \"\$LG_FAVORITES\" || true
   gsettings set org.gnome.shell welcome-dialog-last-shown-version '9999'
   # The file indexer would index the whole home into the session's cache, and

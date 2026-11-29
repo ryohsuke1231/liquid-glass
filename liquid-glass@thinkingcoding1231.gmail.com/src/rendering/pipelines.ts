@@ -4,6 +4,7 @@ import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
 
 import type { Logger } from '../logger.js';
+import { skyLookStore } from '../sky/lookStore.js';
 import { uniformDeclarations, setUniformVector, coglContext } from '../shellVersion.js';
 
 export interface ShaderSnippet {
@@ -472,7 +473,7 @@ export class BlurRenderer {
 
   private _configKey(): unknown[] {
     const p = this._pipelines;
-    return [this._pool.fbos[0] ?? null, this._blurMethod, this.PASS_COUNT, this._blurDownscale,
+    return [this._pool.fbos[0] ?? null, this._blurMethod, this.PASS_COUNT, this._blurDownscale, this._fullRes,
       this._blurRadiusDown, this._blurRadiusUp, this._gaussianScale,
       this._gaussianHPipeline, this._gaussianVPipeline,
       p.downsample, p.upsample, p.passthrough, p.boxDown];
@@ -542,6 +543,9 @@ export class BlurRenderer {
 
   // glass-blur-downscale: 2 = half resolution (default), 4 = quarter.
   private _blurDownscale: number = 2;
+  // The sky's look asks for a blur at full resolution (clear water under rain), which the half-resolution one would show
+  // as coarse where a lens magnifies it.
+  private _fullRes = false;
 
   // Passes per direction. With 4: 1/2 → 1/4 → 1/8 → 1/16 → 1/8 → 1/4 → 1/2.
   private PASS_COUNT: number = 4;
@@ -583,7 +587,7 @@ export class BlurRenderer {
   resize(ctx: Cogl.Context, w: number, h: number): void {
     this._pool = emptyPool();
 
-    const shift = this._blurDownscale >= 4 ? 2 : 1;
+    const shift = this._fullRes ? 0 : this._blurDownscale >= 4 ? 2 : 1;
     let pw = Math.max(w >> shift, 1);
     let ph = Math.max(h >> shift, 1);
 
@@ -627,7 +631,7 @@ export class BlurRenderer {
 
       // At downscale 4 the first pass is a 4x reduction, which Kawase's
       // kernel does not filter properly; the box filter does.
-      const boxFirst = i === 0 && this._blurDownscale >= 4 && this._pipelines.boxDown !== null;
+      const boxFirst = i === 0 && !this._fullRes && this._blurDownscale >= 4 && this._pipelines.boxDown !== null;
       const pipeline = boxFirst
         ? this._passes.pipeline('kawase-down-0-box', this._pipelines.boxDown!)
         : this._passes.pipeline(`kawase-down-${i}`, this._pipelines.downsample!);
@@ -682,7 +686,7 @@ export class BlurRenderer {
 
     // At downscale 2 one bilinear fetch averages the 2x2 footprint exactly;
     // at 4 the box filter is needed.
-    const wideDownsample = this._blurDownscale >= 4 && this._pipelines.boxDown !== null;
+    const wideDownsample = !this._fullRes && this._blurDownscale >= 4 && this._pipelines.boxDown !== null;
     const prePipeline = wideDownsample
       ? this._passes.pipeline('gauss-pre-box', this._pipelines.boxDown!)
       : this._passes.pipeline('gauss-pre', this._pipelines.passthrough!);
@@ -729,15 +733,30 @@ export class BlurRenderer {
     this._repaint();
   }
 
+  // The radius the owner asked for is kept; the sky's look (a clear glass in rain, a hazier one under cloud) scales the
+  // one that is blurred with.
   setBlurRadius(radius: number): void {
     this._targetRadius = radius;
+    const look = skyLookStore.look;
+    const fullRes = (look?.scale.blur_full_res ?? 0) > 0;
+    if (fullRes !== this._fullRes) {
+      this._fullRes = fullRes;
+      this._destroyTexturePool();
+      this._repaint();
+    }
+    const shown = radius * (look?.scale.blur_radius ?? 1);
 
     if (this._blurMethod === 0) {
-      this._setGaussianBlurRadius(radius);
+      this._setGaussianBlurRadius(shown);
       return;
     }
 
-    this._setDualKawaseBlurRadius(radius);
+    this._setDualKawaseBlurRadius(shown);
+  }
+
+  /** Blurs again with the radius the owner asked for, after the sky's look changed. */
+  refreshBlurRadius(): void {
+    this.setBlurRadius(this._targetRadius);
   }
 
   /**
@@ -748,7 +767,7 @@ export class BlurRenderer {
   private _setGaussianBlurRadius(radius: number): void {
     // The radius is in screen pixels; one texel is RES_SCALE of them. The
     // sigma cap is in texels, so quarter resolution reaches twice as far.
-    const RES_SCALE = this._blurDownscale >= 4 ? 4.0 : 2.0;
+    const RES_SCALE = this._fullRes ? 1.0 : this._blurDownscale >= 4 ? 4.0 : 2.0;
     const MAX_SIGMA_TEXEL = 15.0;
 
     // The kernel is at least one texel wide so it absorbs the downsample's

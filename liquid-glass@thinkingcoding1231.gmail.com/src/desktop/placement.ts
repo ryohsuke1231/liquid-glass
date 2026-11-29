@@ -40,22 +40,45 @@ export function stackAt(anchor: Anchor, area: Rect, sizes: [number, number][]): 
   return out;
 }
 
+/**
+ * How far an item may leave the work area: `bounds` ([x, y, width, height]
+ * in the item's own coordinates) must keep `px` px inside it. Without this
+ * the whole item stays inside.
+ */
+export interface Reach { bounds: [number, number, number, number]; px: number; }
+
+// The lowest and highest the top left corner may be along one axis.
+function cornerRange(lo: number, span: number, size: number, reach: [number, number, number] | null): [number, number] {
+  if (!reach) return [lo, lo + Math.max(span - size, 0)];
+  const [start, length, px] = reach;
+  return [lo + px - start - length, lo + span - px - start];
+}
+
+function axisReach(reach: Reach | undefined, axis: 0 | 1): [number, number, number] | null {
+  return reach ? [reach.bounds[axis], reach.bounds[axis + 2], reach.px] : null;
+}
+
 /** The top left corner of an item of `size` whose center is at `fraction` of `area`, kept inside it. */
-export function placeAtFraction(fraction: [number, number], area: Rect, size: [number, number]): [number, number] {
+export function placeAtFraction(fraction: [number, number], area: Rect, size: [number, number], reach?: Reach): [number, number] {
   const [w, h] = size;
   const x = area.x + fraction[0] * area.width - w / 2;
   const y = area.y + fraction[1] * area.height - h / 2;
-  return [
-    Math.round(Math.min(Math.max(x, area.x), area.x + Math.max(area.width - w, 0))),
-    Math.round(Math.min(Math.max(y, area.y), area.y + Math.max(area.height - h, 0))),
-  ];
+  const [x0, x1] = cornerRange(area.x, area.width, w, axisReach(reach, 0));
+  const [y0, y1] = cornerRange(area.y, area.height, h, axisReach(reach, 1));
+  return [Math.round(Math.min(Math.max(x, x0), x1)), Math.round(Math.min(Math.max(y, y0), y1))];
 }
 
-/** The fraction of `area` the center of an item at `pos` of `size` is at. */
-export function fractionOf(pos: [number, number], area: Rect, size: [number, number]): [number, number] {
-  const fx = (pos[0] + size[0] / 2 - area.x) / Math.max(area.width, 1);
-  const fy = (pos[1] + size[1] / 2 - area.y) / Math.max(area.height, 1);
-  return [Math.min(Math.max(fx, 0), 1), Math.min(Math.max(fy, 0), 1)];
+/** The lowest and highest top edge of an item of height `height` in `area`. */
+export function verticalRange(area: Rect, height: number, reach?: Reach): [number, number] {
+  return cornerRange(area.y, area.height, height, axisReach(reach, 1));
+}
+
+/** The fraction of `area` the center of an item at `pos` of `size` is at; beyond 0..1 when it sticks out. */
+export function fractionOf(pos: [number, number], area: Rect, size: [number, number], reach?: Reach): [number, number] {
+  const [x0, x1] = cornerRange(area.x, area.width, size[0], axisReach(reach, 0));
+  const [y0, y1] = cornerRange(area.y, area.height, size[1], axisReach(reach, 1));
+  const x = Math.min(Math.max(pos[0], x0), x1), y = Math.min(Math.max(pos[1], y0), y1);
+  return [(x + size[0] / 2 - area.x) / Math.max(area.width, 1), (y + size[1] / 2 - area.y) / Math.max(area.height, 1)];
 }
 
 // Which edges of a rect a resize handle moves, per axis: the low one (-1),
@@ -189,7 +212,7 @@ function shareColumn(a: Rect, b: Rect): boolean {
  * or leaving a hole. Returns each item's top left corner, in the order given;
  * a hidden item's is not used.
  */
-export function stackColumns(items: { saved: Rect, size: [number, number], shown: boolean }[], area: Rect): [number, number][] {
+export function stackColumns(items: { saved: Rect, size: [number, number], shown: boolean, reach?: Reach }[], area: Rect): [number, number][] {
   const order = items.map((_, i) => i).sort((a, b) => items[a].saved.y - items[b].saved.y);
   const columns: number[][] = [];
   for (const i of order) {
@@ -209,7 +232,11 @@ export function stackColumns(items: { saved: Rect, size: [number, number], shown
     for (const i of column) out[i] = [Math.round(items[i].saved.x), Math.round(items[i].saved.y)];
     if (shown.length === 0) continue;
     const total = shown.reduce((sum, i) => sum + items[i].size[1], 0) + ITEM_GAP * (shown.length - 1);
-    let y = Math.max(Math.min(items[shown[0]].saved.y, area.y + area.height - total), area.y);
+    // An item allowed past the edge keeps its place at the head of its column; the ones below still fit on screen.
+    const head = items[shown[0]];
+    const fitting = area.y + area.height - total;
+    const [lowest, limit] = head.reach ? verticalRange(area, head.size[1], head.reach) : [area.y, fitting];
+    let y = Math.max(Math.min(head.saved.y, shown.length === 1 ? limit : Math.min(limit, fitting)), lowest);
     for (const i of shown) {
       out[i][1] = Math.round(y);
       y += items[i].size[1] + ITEM_GAP;
