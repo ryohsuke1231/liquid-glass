@@ -1470,9 +1470,11 @@ export interface Digits {
   band: number;
   // The digits' height in the font as it is, px.
   digitHeight: number;
-  // The top and bottom rows of the field that the text's ink covers.
+  // The rows and columns of the field that the text's ink covers.
   inkTop: number;
   inkBottom: number;
+  inkLeft: number;
+  inkRight: number;
 }
 
 export function fontKey(r: DigitsRequest): string {
@@ -1502,21 +1504,21 @@ export class DigitsMaker {
     const band = Math.min(Math.max(maxDepth(field), 2), MAX_BAND);
     const lens = await softenedInSteps(field, band * LENS_SOFTNESS, () => fields.pause());
     await fields.pause();
-    // Where the ink is, so the date's glass can be placed by it.
-    let inkTop = field.height, inkBottom = -1;
+    // Where the ink is, so the date's glass can be placed and sized by it.
+    let inkTop = field.height, inkBottom = -1, inkLeft = field.width, inkRight = -1;
     for (let y = 0; y < field.height; y++) {
       for (let x = 0; x < field.width; x++) {
-        if (field.data[y * field.width + x] < 0) {
-          inkTop = Math.min(inkTop, y);
-          inkBottom = Math.max(inkBottom, y);
-          break;
-        }
+        if (field.data[y * field.width + x] >= 0) continue;
+        inkTop = Math.min(inkTop, y);
+        inkBottom = Math.max(inkBottom, y);
+        inkLeft = Math.min(inkLeft, x);
+        inkRight = Math.max(inkRight, x);
       }
     }
-    if (inkBottom < 0) [inkTop, inkBottom] = [0, field.height - 1];
+    if (inkBottom < 0) [inkTop, inkBottom, inkLeft, inkRight] = [0, field.height - 1, 0, field.width - 1];
     return {
       bytes: encodeFields(field, lens, FIELD_RANGE), width: field.width, height: field.height, band,
-      digitHeight: fields.digitHeight, inkTop, inkBottom
+      digitHeight: fields.digitHeight, inkTop, inkBottom, inkLeft, inkRight
     };
   }
 

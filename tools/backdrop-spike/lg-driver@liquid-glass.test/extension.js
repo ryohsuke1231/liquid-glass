@@ -3855,6 +3855,13 @@ export default class LgDriver extends Extension {
       settings.set_boolean('glass-clock-show-date', GLib.getenv('LG_DRV_CLOCK_DATE') === '1');
       const dateGlass = GLib.getenv('LG_DRV_CLOCK_DATE_GLASS');
       if (dateGlass !== null) settings.set_boolean('glass-clock-date-glass', dateGlass === '1');
+      // $LG_DRV_CLOCK_DATE_SCALE, _WEIGHT and _POSITION set the date's own look.
+      const dateScale = GLib.getenv('LG_DRV_CLOCK_DATE_SCALE');
+      if (dateScale !== null) settings.set_double('glass-clock-date-scale', Number(dateScale));
+      const dateWeight = GLib.getenv('LG_DRV_CLOCK_DATE_WEIGHT');
+      if (dateWeight !== null) settings.set_string('glass-clock-date-weight', dateWeight);
+      const datePosition = GLib.getenv('LG_DRV_CLOCK_DATE_POSITION');
+      if (datePosition !== null) settings.set_string('glass-clock-date-position', datePosition);
       // $LG_DRV_CLOCK_TEXT shows that instead of the time.
       const text = GLib.getenv('LG_DRV_CLOCK_TEXT');
       if (text) (await this._lgModule('desktop/clock.js')).GlassClock.prototype._timeText = () => text;
@@ -3865,6 +3872,106 @@ export default class LgDriver extends Extension {
       const [x, y] = clock.get_transformed_position();
       const [w, h] = clock.get_transformed_size();
       await shot('clock-alone', [x, y, w, h]);
+    }
+    if (parts.includes('dateedit')) {
+      // Sizes the date from its menu and by clicking it while the clock is
+      // edited, and checks that its center stays where it was.
+      settings.set_string('glass-clock-font', GLib.getenv('LG_DRV_CLOCK_FONT') ?? 'Space Grotesk Light');
+      settings.set_string('glass-clock-position', 'center');
+      settings.set_int('glass-clock-size', Number(GLib.getenv('LG_DRV_CLOCK_SIZE') ?? 240));
+      settings.set_double('glass-clock-height', 1);
+      settings.set_double('glass-clock-stretch', 1.3);
+      settings.set_double('glass-clock-date-scale', Number(GLib.getenv('LG_DRV_CLOCK_DATE_SCALE') ?? 1));
+      settings.set_string('glass-clock-date-weight', GLib.getenv('LG_DRV_CLOCK_DATE_WEIGHT') ?? 'Light');
+      settings.set_string('glass-clock-date-position', GLib.getenv('LG_DRV_CLOCK_DATE_POSITION') ?? 'above');
+      settings.set_boolean('glass-clock-date-glass', true);
+      settings.set_boolean('glass-clock-show-date', true);
+      settings.set_boolean('enable-glass-clock', true);
+      new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).set_boolean('enable-hot-corners', false);
+      await sleep(Number(GLib.getenv('LG_DRV_CLOCK_WAIT') ?? 11000));
+      const lg = Extension.lookupByUUID(LG_UUID);
+      const layer = lg.stateObj?._desktopLayer ?? lg._desktopLayer;
+      const item = layer._items.get('clock');
+      const rounded = r => r ? [r.x, r.y, r.width, r.height].map(Math.round) : null;
+      const centre = r => [r.x + r.width / 2, r.y + r.height / 2];
+      const before = item.dateRect();
+      log(`dateedit: date=${JSON.stringify(rounded(before))}`);
+      if (!before) {
+        log('dateedit: no date');
+      } else {
+        const backend = SHELL_MAJOR >= 48 ? global.stage.context.get_backend() : Clutter.get_default_backend();
+        const pointer = backend.get_default_seat().create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        await sleep(300);
+        const t = () => GLib.get_monotonic_time();
+        const move = async (x, y) => {
+          pointer.notify_absolute_motion(t(), x, y);
+          await sleep(60);
+        };
+        const click = async (x, y, button = Clutter.BUTTON_PRIMARY) => {
+          await move(x, y);
+          pointer.notify_button(t(), button, Clutter.ButtonState.PRESSED);
+          await sleep(60);
+          pointer.notify_button(t(), button, Clutter.ButtonState.RELEASED);
+          await sleep(300);
+        };
+        const drag = async ([x, y], [dx, dy]) => {
+          await move(x, y);
+          pointer.notify_button(t(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+          for (let i = 1; i <= 10; i++) await move(x + dx * i / 10, y + dy * i / 10);
+          pointer.notify_button(t(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+          await sleep(400);
+        };
+        const menuItems = () => Main.layoutManager.uiGroup.get_children()
+          .flatMap(c => findActors(c, a => a instanceof PopupMenu.PopupMenuItem && a.mapped));
+        const start = centre(before);
+        await click(...start, Clutter.BUTTON_SECONDARY);
+        await sleep(500);
+        const items = menuItems();
+        log(`dateedit: menu=${items.map(i => i.label.text).join(',')}`);
+        const action = items.find(i => i.label.text === 'Resize Date');
+        if (!action) {
+          log('dateedit: no Resize Date action');
+        } else {
+          const [ax, ay] = action.get_transformed_position();
+          await click(ax + 20, ay + 10);
+          await sleep(800);
+          log(`dateedit: menu opened edit=${!!layer._edit} dateMode=${!!layer._edit?._dateMode}`);
+          const [sx, sy] = [start[0] + before.width * 0.25, start[1]];
+          await drag([sx, sy], [before.width * 0.4, 0]);
+          await sleep(3000);
+          const after = item.dateRect();
+          if (after) {
+            const [c0, c1] = [centre(before), centre(after)];
+            const moved = Math.hypot(c1[0] - c0[0], c1[1] - c0[1]);
+            log(`dateedit: drag scale=${settings.get_double('glass-clock-date-scale').toFixed(3)} ` +
+              `date=${JSON.stringify(rounded(before))}->${JSON.stringify(rounded(after))} center moved=${moved.toFixed(1)}px ` +
+              `${settings.get_double('glass-clock-date-scale') > 1 && moved <= 2 ? 'OK' : 'NG'}`);
+            await shot('dateedit-scaled', [m.x, m.y, m.width, m.height]);
+          } else {
+            log('dateedit: no date after the drag');
+          }
+          layer._edit?.end();
+          await sleep(500);
+        }
+      }
+      // A click on the date while the clock's frame is up puts it in date mode.
+      layer._startEdit(item);
+      await sleep(800);
+      const second = item.dateRect();
+      if (second) {
+        const backend = SHELL_MAJOR >= 48 ? global.stage.context.get_backend() : Clutter.get_default_backend();
+        const pointer = backend.get_default_seat().create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const t = () => GLib.get_monotonic_time();
+        pointer.notify_absolute_motion(t(), ...centre(second));
+        await sleep(100);
+        pointer.notify_button(t(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+        await sleep(100);
+        pointer.notify_button(t(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        await sleep(600);
+        log(`dateedit: click while clock edit -> dateMode=${!!layer._edit?._dateMode} ${layer._edit?._dateMode ? 'OK' : 'NG'}`);
+        await shot('dateedit-click', [m.x, m.y, m.width, m.height]);
+      }
+      layer._edit?.end();
     }
     if (parts.includes('clockkeys')) {
       // The arrow keys while the clock is moved and resized: plain, with Shift and with Control. The time is held

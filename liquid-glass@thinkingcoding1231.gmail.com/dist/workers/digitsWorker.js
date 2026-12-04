@@ -35,7 +35,7 @@ await serveRequests(async (request) => {
     const path = await save(digits.bytes);
     return {
         path, width: digits.width, height: digits.height, band: digits.band, digitHeight: digits.digitHeight,
-        inkTop: digits.inkTop, inkBottom: digits.inkBottom,
+        inkTop: digits.inkTop, inkBottom: digits.inkBottom, inkLeft: digits.inkLeft, inkRight: digits.inkRight,
     };
 }, request => {
     newest = fontKey(request);

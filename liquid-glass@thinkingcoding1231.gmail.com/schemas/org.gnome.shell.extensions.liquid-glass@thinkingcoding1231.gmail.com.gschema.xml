@@ -1239,6 +1239,26 @@
       <summary>Draw the date as glass in the clock's font</summary>
       <description>With this off, the date is plain text in the theme's font.</description>
     </key>
+    <key name="glass-clock-date-scale" type="d">
+      <range min="0.2" max="5.0"/>
+      <default>1.0</default>
+      <summary>Size of the date</summary>
+      <description>Relative to the date's usual size, which follows the clock's size.</description>
+    </key>
+    <key name="glass-clock-date-weight" type="s">
+      <default>""</default>
+      <summary>Weight of the date</summary>
+      <description>"Light", "Regular", "SemiBold" or "Bold"; empty uses the clock's weight.</description>
+    </key>
+    <key name="glass-clock-date-position" type="s">
+      <choices>
+        <choice value="above"/>
+        <choice value="below"/>
+      </choices>
+      <default>"above"</default>
+      <summary>Where the date is</summary>
+      <description>Above or below the clock's digits.</description>
+    </key>
     <key name="glass-clock-tint-color" type="s">
       <default>"#ffffff"</default>
       <summary>Tint color (Hex)</summary>

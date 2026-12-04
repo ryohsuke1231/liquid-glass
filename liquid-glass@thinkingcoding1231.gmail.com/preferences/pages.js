@@ -627,6 +627,21 @@ function addClock(page, controls) {
   const dateGlass = controls.toggle(group, 'Date as glass', 'glass-clock-date-glass',
     'The date is cut from the clock\'s font and drawn as glass, like the digits');
   details.add(dateGlass, () => controls.settings.get_boolean('glass-clock-show-date'));
+  const shownDate = () => controls.settings.get_boolean('glass-clock-show-date');
+  const datePosition = controls.choice(group, 'Date position', [
+    { title: 'Above the digits', patch: { 'glass-clock-date-position': 'above' } },
+    { title: 'Below the digits', patch: { 'glass-clock-date-position': 'below' } },
+  ], '', false);
+  details.add(datePosition, shownDate);
+  details.add(controls.number(group, 'Date size', ['glass-clock-date-scale'], 0.2, 5, 0.01,
+    'Relative to the date\'s usual size', { slider: true }), shownDate);
+  details.add(controls.choice(group, 'Date weight', [
+    { title: 'Same as clock', patch: { 'glass-clock-date-weight': '' } },
+    { title: 'Light', patch: { 'glass-clock-date-weight': 'Light' } },
+    { title: 'Regular', patch: { 'glass-clock-date-weight': 'Regular' } },
+    { title: 'SemiBold', patch: { 'glass-clock-date-weight': 'SemiBold' } },
+    { title: 'Bold', patch: { 'glass-clock-date-weight': 'Bold' } },
+  ], '', false), shownDate);
   for (const row of clockDepthRows(group, controls)) details.add(row);
   controls.watch(['enable-glass-clock'], () => { details.enabled = show.active; });
   controls.watch(['glass-clock-show-date'], () => details.refresh());

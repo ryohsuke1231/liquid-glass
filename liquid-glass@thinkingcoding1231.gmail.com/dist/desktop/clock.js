@@ -9,6 +9,7 @@ import { hexToColorArray } from '../animation.js';
 import { AdaptiveTextColor, sanitizeColorPreference } from '../contrastSampler.js';
 import { connectClicks, PREFERRED_MIN_CONTRAST } from './widgets.js';
 import { FIELD_RANGE, DigitsMaker } from './glassText.js';
+import { shippedFamily } from './fonts.js';
 import { coglContext } from '../shellVersion.js';
 import { WorkerProcess } from '../workers/workerProcess.js';
 import { chooseOcclusion } from './depthMap.js';
@@ -22,6 +23,8 @@ const FONT_DELAY_MS = 120;
 const DATE_GAP = 6;
 // The date's font size relative to the clock's digits.
 const DATE_SIZE_RATIO = 0.13;
+// The weights the date can be set to, as Pango's numbers.
+const DATE_WEIGHTS = { Light: 300, Regular: 400, SemiBold: 600, Bold: 700 };
 const SIZE_KEYS = ['glass-clock-size', 'glass-clock-stretch', 'glass-clock-height'];
 
 // The [min, max] the schema allows for a number key.
@@ -51,12 +54,18 @@ export class GlassClock {
     _source;
     _dateSource;
     _dateTexture = null;
+    // The font size the date's texture was made at, for stretching it while a new one is made.
+    _dateTextureSize = 0;
     _dateSize = [1, 1];
     _dateInk = [0, 1];
+    _dateInkX = [0, 1];
+    // The shown part of the date, in the actor's coordinates; null while there is none.
+    _dateRect = null;
     // The date text and font the glass was last asked for; '' until then.
     _dateWanted = '';
     _dateText = '';
     _dateToken = 0;
+    _dateTimerId = 0;
     // The font, size and shape the digits are made in; null until there is one.
     _font = null;
     // The digits for the time shown and for the next minute, made ahead so the
@@ -119,6 +128,12 @@ export class GlassClock {
         watch('glass-clock-format', () => this._tick());
         watch('glass-clock-show-date', () => this._tick());
         watch('glass-clock-date-glass', () => this._tick());
+        watch('glass-clock-date-scale', () => this._syncDateSize());
+        watch('glass-clock-date-weight', () => {
+            this._syncDateLabelStyle();
+            this._queueDateFont();
+        });
+        watch('glass-clock-date-position', () => { this._sizeChanged = true; });
         for (const key of ['tint-color', 'tint-strength', 'blur-radius', 'brightness', 'contrast', 'saturation'])
             watch(`glass-clock-${key}`, () => this._applyMaterial());
         for (const key of ['enable-adaptive-text-color', 'sample-interval-ms', 'adaptive-text-preference'])
@@ -207,10 +222,33 @@ export class GlassClock {
         return `${ui.get_family() ?? 'Sans'} Bold`;
     }
 
-    // The font the date is cut from: the clock's, at the date's size.
+    // The font the date is cut from: the clock's, at the date's size and weight.
+    _dateFontDescription() {
+        const name = this._env.settings.get_string('glass-clock-date-weight');
+        const weight = DATE_WEIGHTS[name];
+        if (!weight)
+            return this._fontDescription();
+        const base = this._fontDescription();
+        // Pango writes "Barlow Light Condensed" for the shipped families, which
+        // bundledFontFile() would not find; name the family and weight directly.
+        const family = shippedFamily(base);
+        if (family)
+            return `${family} ${name}`;
+        const font = Pango.FontDescription.from_string(base);
+        font.set_weight(weight);
+        return font.to_string();
+    }
+
+    _dateFontSize() {
+        const s = this._env.settings;
+        return Math.max(11, Math.round(s.get_int('glass-clock-size') * DATE_SIZE_RATIO * s.get_double('glass-clock-date-scale')));
+    }
+
     _dateRequest() {
-        const size = Math.max(11, Math.round(this._env.settings.get_int('glass-clock-size') * DATE_SIZE_RATIO));
-        return { extensionPath: this._env.path, font: this._fontDescription(), size, stretch: 1, height: 1, style: 'even' };
+        return {
+            extensionPath: this._env.path, font: this._dateFontDescription(), size: this._dateFontSize(),
+            stretch: 1, height: 1, style: 'even',
+        };
     }
 
     _dateKey() {
@@ -228,22 +266,48 @@ export class GlassClock {
         this._sizeChanged = true;
     }
 
+    // Scales the label at once and the glass's shape on the next layout; the
+    // texture itself is made again once the settings stop changing.
+    _syncDateSize() {
+        this._syncDateLabelStyle();
+        this._sizeChanged = true;
+        this._queueDateFont();
+    }
+
+    _syncDateLabelStyle() {
+        const weight = DATE_WEIGHTS[this._env.settings.get_string('glass-clock-date-weight')];
+        this._date.set_style(`font-size: ${this._dateFontSize()}px;${weight ? ` font-weight: ${weight};` : ''}`);
+    }
+
+    _queueDateFont() {
+        if (this._dateTimerId)
+            GLib.Source.remove(this._dateTimerId);
+        this._dateTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, FONT_DELAY_MS, () => {
+            this._dateTimerId = 0;
+            this._queueDateGlass();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
     _queueDateGlass() {
         if (!this._env.settings.get_boolean('glass-clock-show-date') ||
             !this._env.settings.get_boolean('glass-clock-date-glass'))
             return;
+        const request = { ...this._dateRequest(), text: this._dateText };
         const key = this._dateKey();
         if (key === this._dateWanted)
             return;
         this._dateWanted = key;
         const token = ++this._dateToken;
-        this._dateSource.make({ ...this._dateRequest(), text: this._dateText }).then(digits => {
+        this._dateSource.make(request).then(digits => {
             if (token !== this._dateToken)
                 return;
             const texture = Cogl.Texture2D.new_from_data(coglContext(), digits.width, digits.height * 2, Cogl.PixelFormat.RGBA_8888, digits.width * 4, digits.bytes);
             this._dateTexture = texture;
+            this._dateTextureSize = request.size;
             this._dateSize = [digits.width, digits.height];
             this._dateInk = [digits.inkTop, digits.inkBottom];
+            this._dateInkX = [digits.inkLeft, digits.inkRight];
             this._dateGlass.set_size(digits.width, digits.height);
             this._dateGlass.setResolution(digits.width, digits.height);
             this._dateGlass.setGlassGeometry(0, 0, digits.width, digits.height);
@@ -256,10 +320,49 @@ export class GlassClock {
             // Tried again at the next minute.
             this._dateWanted = '';
             this._dateTexture = null;
+            this._dateTextureSize = 0;
             if (!(e instanceof GLib.Error && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)))
                 this._env.logger.error(`[Liquid Glass] Could not draw the clock's date: ${e}`);
             this._syncDate();
         });
+    }
+
+    /** The shown part of the date, stage coordinates, while the date is shown. */
+    dateRect() {
+        const rect = this._dateRect;
+        if (!rect)
+            return null;
+        const [x, y] = this.actor.get_transformed_position();
+        return { x: x + rect[0], y: y + rect[1], width: rect[2], height: rect[3] };
+    }
+
+    /** Whether the date is shown. */
+    get dateShown() {
+        return this._env.settings.get_boolean('glass-clock-show-date');
+    }
+
+    get dateScale() {
+        return this._env.settings.get_double('glass-clock-date-scale');
+    }
+
+    setDateScale(scale) {
+        const s = this._env.settings;
+        const next = Math.round(clamp(scale, keyRange(s, 'glass-clock-date-scale')) * 1000) / 1000;
+        if (next === s.get_double('glass-clock-date-scale'))
+            return;
+        s.set_double('glass-clock-date-scale', next);
+        // Laid out now, so the frame holding the date's center in the same frame sees the new size.
+        this._syncDateSize();
+        this._layout();
+    }
+
+    get dateResized() {
+        const s = this._env.settings;
+        return !s.get_value('glass-clock-date-scale').equal(s.get_default_value('glass-clock-date-scale'));
+    }
+
+    resetDateSize() {
+        this._env.settings.reset('glass-clock-date-scale');
     }
 
     _queueFont() {
@@ -308,7 +411,7 @@ export class GlassClock {
             return;
         this._font = next;
         this._prepared.clear();
-        this._date.set_style(`font-size: ${Math.max(11, Math.round(next.size * DATE_SIZE_RATIO))}px;`);
+        this._syncDateLabelStyle();
         this._dateWanted = '';
         this._dateToken++;
         this._text = '';
@@ -430,46 +533,67 @@ export class GlassClock {
         this._glassFor(this._timeText(GLib.DateTime.new_now_local().add_minutes(1))).catch(() => { });
     }
 
-    // The date above the digits; the field's margin is mostly empty, so the
-    // label or the date's glass goes into it.
+    // The date above or below the digits; the field's margin is mostly empty,
+    // so the label or the date's glass goes into it.
     _layout() {
         const [fw, fh] = this._fieldSize;
         const [rx, ry] = this._fieldScale.map(k => FIELD_RANGE * k); // Scale the margins
         const glassDate = this._dateGlass.visible;
+        const above = this._env.settings.get_string('glass-clock-date-position') !== 'below';
         let [dateW, dateH] = [0, 0];
+        // The glass is stretched to the size the settings ask for until its new texture is made.
+        let [inkTop, inkBottom, inkLeft, inkRight] = [0, 0, 0, 0];
         if (glassDate) {
-            [dateW, dateH] = this._dateSize;
+            const scale = this._dateFontSize() / Math.max(this._dateTextureSize, 1);
+            dateW = this._dateSize[0] * scale;
+            dateH = this._dateSize[1] * scale;
+            [inkTop, inkBottom] = this._dateInk.map(v => v * scale);
+            [inkLeft, inkRight] = this._dateInkX.map(v => v * scale);
+            this._dateGlass.set_size(dateW, dateH);
         }
         else if (this._date.visible) {
             [, dateH] = this._date.get_preferred_height(-1);
             [, dateW] = this._date.get_preferred_width(-1);
         }
-        // The date's glass is a field around its ink, so the clock moves down by
-        // what lies below the date's ink, less the clock's own empty top margin.
-        const below = glassDate ? dateH - this._dateInk[1] - 1 : dateH;
-        const glassY = Math.round(Math.max(below + DATE_GAP - ry, 0));
         const width = Math.max(fw, dateW);
         const glassX = Math.round((width - fw) / 2);
-        this._glass.set_position(glassX, glassY);
         const dateX = Math.round((width - dateW) / 2);
-        const dateY = Math.round(Math.max(glassY + ry - DATE_GAP - below, 0));
+        let glassY, dateY, height;
+        if (!glassDate && !this._date.visible) {
+            glassY = dateY = 0;
+            height = Math.ceil(fh);
+        }
+        else if (above) {
+            // The date's glass is a field around its ink, so the clock moves down by
+            // what lies below the date's ink, less the clock's own empty top margin.
+            const below = glassDate ? dateH - inkBottom - 1 : dateH;
+            glassY = Math.round(Math.max(below + DATE_GAP - ry, 0));
+            dateY = Math.round(Math.max(glassY + ry - DATE_GAP - below, 0));
+            height = Math.ceil(glassY + fh);
+        }
+        else {
+            glassY = 0;
+            dateY = Math.round(Math.max(fh - ry + DATE_GAP - (glassDate ? inkTop : 0), 0));
+            height = Math.ceil(Math.max(fh, dateY + dateH));
+        }
+        this._glass.set_position(glassX, glassY);
         if (glassDate)
             this._dateGlass.set_position(dateX, dateY);
         else
             this._date.set_position(dateX, dateY);
-        this._size = [Math.ceil(width), Math.ceil(glassY + fh)];
+        this._size = [Math.ceil(width), height];
         this.actor.set_size(...this._size);
+        this._dateRect = null;
+        if (glassDate)
+            this._dateRect = [dateX + inkLeft, dateY + inkTop, Math.max(inkRight - inkLeft + 1, 1), Math.max(inkBottom - inkTop + 1, 1)];
+        else if (this._date.visible)
+            this._dateRect = [dateX, dateY, dateW, dateH];
         let [x0, y0, x1, y1] = [glassX + rx, glassY + ry, glassX + fw - rx, glassY + fh - ry];
-        if (glassDate) {
-            const inkTop = this._dateInk[0];
-            x0 = Math.min(x0, dateX + FIELD_RANGE);
-            x1 = Math.max(x1, dateX + dateW - FIELD_RANGE);
-            y0 = Math.min(y0, dateY + inkTop);
-        }
-        else if (this._date.visible) {
-            x0 = Math.min(x0, dateX);
-            x1 = Math.max(x1, dateX + dateW);
-            y0 = Math.min(y0, dateY);
+        if (this._dateRect) {
+            x0 = Math.min(x0, this._dateRect[0]);
+            y0 = Math.min(y0, this._dateRect[1]);
+            x1 = Math.max(x1, this._dateRect[0] + this._dateRect[2]);
+            y1 = Math.max(y1, this._dateRect[1] + this._dateRect[3]);
         }
         this._bounds = [x0, y0, Math.max(x1 - x0, 1), Math.max(y1 - y0, 1)];
     }
@@ -511,7 +635,9 @@ export class GlassClock {
             GLib.Source.remove(this._timerId);
         if (this._fontTimerId)
             GLib.Source.remove(this._fontTimerId);
-        this._timerId = this._fontTimerId = 0;
+        if (this._dateTimerId)
+            GLib.Source.remove(this._dateTimerId);
+        this._timerId = this._fontTimerId = this._dateTimerId = 0;
         for (const id of this._settingsIds)
             this._env.settings.disconnect(id);
         for (const id of this._interfaceIds)
@@ -529,6 +655,8 @@ export class GlassClock {
         this._shownFont = null;
         this._prepared.clear();
         this._dateTexture = null;
+        this._dateTextureSize = 0;
+        this._dateRect = null;
         this._glass.cleanup();
         this._dateGlass.cleanup();
         if (isActorValid(this.actor))
@@ -574,7 +702,7 @@ export class DigitsSource {
             });
             return {
                 bytes, width: message.width, height: message.height, band: message.band, digitHeight: message.digitHeight,
-                inkTop: message.inkTop, inkBottom: message.inkBottom,
+                inkTop: message.inkTop, inkBottom: message.inkBottom, inkLeft: message.inkLeft, inkRight: message.inkRight,
             };
         }
         finally {

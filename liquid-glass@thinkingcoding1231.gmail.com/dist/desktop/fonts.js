@@ -292,16 +292,21 @@ export const BUNDLED_FAMILIES = {
 };
 const WEIGHTS = [[300, 'Light'], [400, 'Regular'], [600, 'SemiBold'], [700, 'Bold']];
 
+/** The family in `fonts/` a description such as "Barlow Condensed Light" names, or null. */
+export function shippedFamily(description) {
+    // By name, not through Pango, which reads "Condensed" as a width and keeps
+    // only "Barlow" of "Barlow Condensed".
+    return Object.keys(BUNDLED_FAMILIES)
+        .find(name => description === name || description.startsWith(`${name} `)) ?? null;
+}
+
 /**
  * The file in `extensionPath`/fonts for a font description such as
  * "Antonio SemiBold" (the nearest weight it has), or null when the extension
  * does not ship that family.
  */
 export function bundledFontFile(extensionPath, description) {
-    // By name, not through Pango, which reads "Condensed" as a width and keeps
-    // only "Barlow" of "Barlow Condensed".
-    const family = Object.keys(BUNDLED_FAMILIES)
-        .find(name => description === name || description.startsWith(`${name} `));
+    const family = shippedFamily(description);
     if (!family)
         return null;
     const file = BUNDLED_FAMILIES[family];

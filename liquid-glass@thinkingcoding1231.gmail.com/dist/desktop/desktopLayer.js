@@ -374,8 +374,12 @@ export class DesktopLayer {
         menu.removeAll();
         const clock = item instanceof GlassClock ? item : null;
         menu.addAction(clock ? 'Move and Resize' : 'Move', () => this._startEdit(item));
+        if (clock?.dateShown)
+            menu.addAction('Resize Date', () => this._startEdit(item, true));
         if (clock?.resized)
             menu.addAction('Reset Size', () => clock.resetSize());
+        if (clock?.dateShown && clock.dateResized)
+            menu.addAction('Reset Date Size', () => clock.resetDateSize());
         const moved = item.id in parsePositions(this._settings.get_string('desktop-item-positions'));
         const position = new PopupMenu.PopupSubMenuMenuItem('Position', false);
         const current = this._anchorOf(item.id);
@@ -390,13 +394,18 @@ export class DesktopLayer {
         menu.open(MENU_ANIMATION);
     }
 
-    _startEdit(item) {
+    _startEdit(item, dateMode = false) {
         if (this._edit || !this._items.has(item.id))
             return;
         const clock = item instanceof GlassClock ? item : null;
         const edit = new EditFrame(item, {
             moved: (x, y) => this._savePosition(item, [x, y], item.size()),
             resized: clock ? (from, to) => this._resized(clock, from, to) : undefined,
+            date: clock?.dateShown ? {
+                rect: () => clock.dateRect(),
+                scale: () => clock.dateScale,
+                setScale: scale => clock.setDateScale(scale),
+            } : undefined,
             others: () => [...this._items.values()].filter(other => other !== item && other.shown).map(itemRect),
             ended: () => {
                 if (this._edit === edit)
@@ -405,6 +414,8 @@ export class DesktopLayer {
         });
         this._edit = edit;
         edit.start();
+        if (dateMode)
+            edit.startDateMode();
     }
 
     // Keeps the clock's center where the resized frame's is, as far as the
@@ -483,6 +494,12 @@ export class EditFrame {
     _drag = null;
     // The frame being resized, while it is.
     _resizing = null;
+    // The date's own frame, and the drag that sizes it about its center.
+    _dateMode = false;
+    _dateDrag = null;
+    _heldDate = null;
+    // Where the item was when the date was taken on its own, to save a moved position only when it moved.
+    _dateStartOrigin = null;
     // Drawn guides, reused from one move to the next, and what each one shows.
     _guideActors = [];
     _guides = [];
@@ -498,7 +515,7 @@ export class EditFrame {
         this._frame = new St.Widget({ style_class: 'liquid-glass-edit-frame', reactive: true });
         setHoverCursor(this._frame, 'move');
         this._layer.add_child(this._frame);
-        if (_callbacks.resized) {
+        if (_callbacks.resized || _callbacks.date) {
             for (const [, , cursor] of HANDLES) {
                 const handle = new St.Widget({
                     style_class: 'liquid-glass-edit-handle', reactive: true,
@@ -533,7 +550,8 @@ export class EditFrame {
     }
 
     get dragging() {
-        return this._drag !== null;
+        // While the date is edited, the frame holds the clock in place itself.
+        return this._drag !== null || this._dateMode;
     }
 
     start() {
@@ -542,9 +560,23 @@ export class EditFrame {
         this.sync();
     }
 
+    /** Puts the frame round the date, to size it on its own. */
+    startDateMode() {
+        if (!this._callbacks.date?.rect())
+            return;
+        this._dateMode = true;
+        this._dateStartOrigin = itemOrigin(this.item);
+        this.sync();
+    }
+
+    // The part of the item the frame is round: the date, or the item.
+    _targetRect() {
+        return this._dateMode ? this._callbacks.date?.rect() ?? itemRect(this.item) : itemRect(this.item);
+    }
+
     // The frame round the item, or round the size it is being resized to.
     _frameRect() {
-        const r = this._resizing ?? itemRect(this.item);
+        const r = this._resizing ?? this._targetRect();
         const g = FRAME_GAP;
         return { x: r.x - g, y: r.y - g, width: r.width + g * 2, height: r.height + g * 2 }; // Rect that includes FRAME_GAP
     }
@@ -565,8 +597,35 @@ export class EditFrame {
         this._callbacks.moved(...itemOrigin(this.item));
     }
 
+    // Puts the item back so the date's center stays where it was before it was sized.
+    _holdDate() {
+        const held = this._heldDate;
+        if (!held)
+            return;
+        const r = this._callbacks.date?.rect();
+        if (!r)
+            return;
+        const dx = Math.round(held[0] - r.x - r.width / 2), dy = Math.round(held[1] - r.y - r.height / 2);
+        if (dx === 0 && dy === 0)
+            return;
+        this.item.actor.set_position(this.item.actor.x + dx, this.item.actor.y + dy);
+    }
+
+    // Keeps where the item was held for the date, unless the date left it where it was.
+    _saveDatePosition() {
+        const start = this._dateStartOrigin;
+        if (!start)
+            return;
+        const [x, y] = itemOrigin(this.item);
+        if (x !== start[0] || y !== start[1])
+            this._callbacks.moved(x, y);
+    }
+
     sync() {
-        this._hold();
+        if (this._dateMode)
+            this._holdDate();
+        else
+            this._hold();
         const f = this._frameRect();
         this._frame.set_position(Math.round(f.x), Math.round(f.y));
         this._frame.set_size(Math.round(f.width), Math.round(f.height));
@@ -676,9 +735,25 @@ export class EditFrame {
         if (event.get_button() !== Clutter.BUTTON_PRIMARY)
             return Clutter.EVENT_STOP;
         const [x, y] = event.get_coords();
+        const date = this._callbacks.date?.rect();
+        // A press on the date, while the clock is edited, sizes the date instead of moving the clock.
+        if (!this._dateMode && date && x >= date.x && x < date.x + date.width && y >= date.y && y < date.y + date.height) {
+            this._dateMode = true;
+            this._dateStartOrigin = itemOrigin(this.item);
+            this._showGuides([]);
+            this._beginDateDrag(date, x, y);
+            this.sync();
+            return Clutter.EVENT_STOP;
+        }
         const hit = this._hit(x, y);
         if (!hit) {
             this.end();
+            return Clutter.EVENT_STOP;
+        }
+        if (this._dateMode) {
+            if (date)
+                this._beginDateDrag(date, x, y);
+            this.sync();
             return Clutter.EVENT_STOP;
         }
         this._held = null;
@@ -686,11 +761,32 @@ export class EditFrame {
         return Clutter.EVENT_STOP;
     }
 
+    _beginDateDrag(date, x, y) {
+        const center = [date.x + date.width / 2, date.y + date.height / 2];
+        const distance = Math.max(Math.hypot(x - center[0], y - center[1]), 1);
+        this._dateDrag = {
+            center, distance, scale: this._callbacks.date.scale(),
+            // A press near the middle still moves the size smoothly rather than jumping.
+            reference: Math.max(distance, date.width / 2, 1),
+        };
+        this._heldDate = center;
+        this._held = null;
+        this._resizing = null;
+    }
+
     _motion(event) {
+        const [x, y] = event.get_coords();
+        const dateDrag = this._dateDrag;
+        if (dateDrag) {
+            const distance = Math.max(Math.hypot(x - dateDrag.center[0], y - dateDrag.center[1]), 1);
+            const factor = 1 + (distance - dateDrag.distance) / dateDrag.reference;
+            this._callbacks.date.setScale(dateDrag.scale * factor);
+            this.sync();
+            return Clutter.EVENT_STOP;
+        }
         const drag = this._drag;
         if (!drag)
             return Clutter.EVENT_PROPAGATE;
-        const [x, y] = event.get_coords();
         const dx = x - drag.start[0], dy = y - drag.start[1];
         if (drag.hx === 0 && drag.hy === 0) {
             const [px, py] = this.item.actor.get_parent().get_transformed_position();
@@ -707,8 +803,16 @@ export class EditFrame {
     }
 
     _release(event) {
+        if (event.get_button() !== Clutter.BUTTON_PRIMARY)
+            return Clutter.EVENT_PROPAGATE;
+        if (this._dateDrag) {
+            this._dateDrag = null;
+            this._saveDatePosition();
+            this.sync();
+            return Clutter.EVENT_STOP;
+        }
         const drag = this._drag;
-        if (!drag || event.get_button() !== Clutter.BUTTON_PRIMARY)
+        if (!drag)
             return Clutter.EVENT_PROPAGATE;
         this._drag = null;
         this._showGuides([]);
@@ -726,8 +830,18 @@ export class EditFrame {
     // narrower with left. With Control the up and down keys scale it. The last two only for an item that can be
     // resized, and both about its center.
     _arrow([dx, dy], state) {
-        if (this._drag)
+        if (this._drag || this._dateDrag)
             return;
+        if (this._dateMode) {
+            const r = this._callbacks.date?.rect();
+            if (!r)
+                return;
+            const grow = dx > 0 || dy < 0 ? 1.05 : 1 / 1.05;
+            this._heldDate ??= [r.x + r.width / 2, r.y + r.height / 2];
+            this._callbacks.date.setScale(this._callbacks.date.scale() * grow);
+            this.sync();
+            return;
+        }
         const edit = state & Clutter.ModifierType.CONTROL_MASK ? 'scale' : state & Clutter.ModifierType.SHIFT_MASK ? 'stretch' : 'move';
         if (edit !== 'move' && !this._callbacks.resized)
             return;
@@ -754,6 +868,8 @@ export class EditFrame {
             Main.popModal(this._grab);
             this._grab = null;
         }
+        if (this._dateMode)
+            this._saveDatePosition();
         if (isActorValid(this._layer))
             this._layer.destroy();
         resetHoverCursor();
