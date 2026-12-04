@@ -1376,6 +1376,7 @@ export class GlyphFields {
       await this.pause();
       let loops = traceOutlines(alpha, width, height);
       let stretch: StrokeStretch = () => tall.even ? tall.scale : 1;
+      let joinFinal: [number, number] | null = null;
       if (joinGlyph) {
         const top = Math.min(Math.max(Math.round((tall.even ? this._band[0] * SUPERSAMPLE : tall.top) + big.originY), 0),
           height - 1);
@@ -1399,6 +1400,7 @@ export class GlyphFields {
         await this.pause();
         const lands = rowLandings(height, top, shares, extra);
         ({ loops, stretch } = spaceRows(loops, lands));
+        if (join) joinFinal = [lands[join[0]], lands[Math.min(join[1] + 1, lands.length - 1)]];
         height += extra;
       } else if (!tall.even) {
         const top = Math.min(Math.max(Math.round(tall.top + big.originY), 0), height - 1);
@@ -1409,6 +1411,12 @@ export class GlyphFields {
         height += tall.extra;
       }
       await this.pause();
+      // The waist keeps the font's own shape, including its sharp notch, and is not restroked.
+      if (joinFinal) {
+        const band = joinFinal;
+        const base = stretch;
+        stretch = (y, ny, depth) => y >= band[0] && y <= band[1] ? 1 : base(y, ny, depth);
+      }
       loops = restroke(loops, tall.pen, stretch, joinGlyph ? JOIN_TOLERANCE : TRACE_TOLERANCE);
       await this.pause();
       alpha = fillOutlines(loops, width, height);
