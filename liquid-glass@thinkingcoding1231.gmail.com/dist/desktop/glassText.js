@@ -1377,7 +1377,10 @@ export class GlyphFields {
         // which leaves a traced outline with corners on them: each is drawn as the
         // font has it and moved to where the even stretch takes its middle.
         const dots = ch === ':' && !!tall?.even;
-        const big = await rasterize(this._face, ch, SUPERSAMPLE, this.stretch, tall?.even && !dots ? tall : null, this.range * SUPERSAMPLE, this.cancellable);
+        // Space Grotesk's 8 keeps its waist when made taller, so it is spaced as
+        // rows from the unstretched glyph, even in the evenly stretched style.
+        const joinGlyph = this.joinHold && ch === '8' && !!tall && !dots;
+        const big = await rasterize(this._face, ch, SUPERSAMPLE, this.stretch, tall?.even && !dots && !joinGlyph ? tall : null, this.range * SUPERSAMPLE, this.cancellable);
         const { width } = big;
         let { alpha, height, originY } = big;
         if (dots) {
@@ -1389,26 +1392,42 @@ export class GlyphFields {
             await this.pause();
             let loops = traceOutlines(alpha, width, height);
             let stretch = () => tall.even ? tall.scale : 1;
-            // A glyph with two counters (the 8) joins them with a bar; hold that bar.
-            let join = this.joinHold && loops.length >= 3 ? joinBand(alpha, width, height) : null;
-            if (!tall.even) {
+            if (joinGlyph) {
+                const top = Math.min(Math.max(Math.round((tall.even ? this._band[0] * SUPERSAMPLE : tall.top) + big.originY), 0), height - 1);
+                const bottom = Math.min(Math.max(Math.round((tall.even ? this._band[1] * SUPERSAMPLE : tall.bottom) + big.originY), top + 1), height - 1);
+                const extra = tall.even ? Math.round((this.height - 1) * this.digitHeight * SUPERSAMPLE) : tall.extra;
+                const shares = tall.even ? new Float64Array(bottom - top).fill(1 / (bottom - top)) :
+                    rowShares(alpha, width, top, bottom);
+                // The rows of the waist keep their share of the height; the bowls
+                // above and below grow away from it.
+                const join = joinBand(alpha, width, height);
+                if (join) {
+                    const from = Math.max(join[0] - top - 1, 0), to = Math.min(join[1] - top, shares.length - 1);
+                    let held = 0;
+                    for (let i = from; i <= to; i++) {
+                        held += shares[i];
+                        shares[i] = 0;
+                    }
+                    if (held < 1)
+                        for (let i = 0; i < shares.length; i++)
+                            if (i < from || i > to)
+                                shares[i] /= 1 - held;
+                }
+                await this.pause();
+                const lands = rowLandings(height, top, shares, extra);
+                ({ loops, stretch } = spaceRows(loops, lands));
+                height += extra;
+            }
+            else if (!tall.even) {
                 const top = Math.min(Math.max(Math.round(tall.top + big.originY), 0), height - 1);
                 const bottom = Math.min(Math.max(Math.round(tall.bottom + big.originY), top + 1), height - 1);
                 await this.pause();
                 const lands = rowLandings(height, top, rowShares(alpha, width, top, bottom), tall.extra);
                 ({ loops, stretch } = spaceRows(loops, lands));
-                if (join)
-                    join = [lands[join[0]], lands[Math.min(join[1] + 1, lands.length - 1)]];
                 height += tall.extra;
             }
             await this.pause();
-            // A bar across the middle of the glyph keeps the shape it has when the
-            // glyph grows, rather than being drawn out into a neck.
-            const band = join;
-            const withJoin = band ?
-                (y, ny, depth) => y >= band[0] && y <= band[1] ? 1 : stretch(y, ny, depth) :
-                stretch;
-            loops = restroke(loops, tall.pen, withJoin);
+            loops = restroke(loops, tall.pen, stretch);
             await this.pause();
             alpha = fillOutlines(loops, width, height);
         }
