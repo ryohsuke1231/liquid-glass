@@ -105,6 +105,11 @@ export class TrueTypeFont {
         return [at(id), at(id + 1)];
     }
 
+    /** Whether the font has a glyph for code point `c`. */
+    hasCodePoint(c) {
+        return this._cmap.has(c);
+    }
+
     /** The glyph for code point `c`, or for the missing glyph. */
     glyph(c) {
         return this._glyphById(this._cmap.get(c) ?? 0, 0);
@@ -283,6 +288,7 @@ export const BUNDLED_FAMILIES = {
     'Barlow Condensed': 'BarlowCondensed',
     'Saira Extra Condensed': 'SairaExtraCondensed',
     'Sofia Sans Extra Condensed': 'SofiaSansExtraCondensed',
+    'Space Grotesk': 'SpaceGrotesk',
 };
 const WEIGHTS = [[300, 'Light'], [400, 'Regular'], [600, 'SemiBold'], [700, 'Bold']];
 

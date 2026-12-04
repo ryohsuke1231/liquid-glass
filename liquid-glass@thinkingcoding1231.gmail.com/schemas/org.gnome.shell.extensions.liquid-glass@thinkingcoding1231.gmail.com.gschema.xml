@@ -1198,7 +1198,7 @@
     <key name="glass-clock-font" type="s">
       <default>"Barlow Condensed Light"</default>
       <summary>Font of the glass clock</summary>
-      <description>A font description without a size, such as "Cantarell Bold": one of the fonts the extension ships (Antonio, Barlow Condensed, Saira Extra Condensed, Sofia Sans Extra Condensed) with a weight (Light, Regular, SemiBold, Bold), or any installed font. Empty uses the interface font in bold.</description>
+      <description>A font description without a size, such as "Cantarell Bold": one of the fonts the extension ships (Antonio, Barlow Condensed, Saira Extra Condensed, Sofia Sans Extra Condensed, Space Grotesk) with a weight (Light, Regular, SemiBold, Bold), or any installed font. Empty uses the interface font in bold.</description>
     </key>
     <key name="glass-clock-size" type="i">
       <range min="48" max="960"/>
@@ -1233,6 +1233,11 @@
     <key name="glass-clock-show-date" type="b">
       <default>false</default>
       <summary>Show the date above the glass clock</summary>
+    </key>
+    <key name="glass-clock-date-glass" type="b">
+      <default>true</default>
+      <summary>Draw the date as glass in the clock's font</summary>
+      <description>With this off, the date is plain text in the theme's font.</description>
     </key>
     <key name="glass-clock-tint-color" type="s">
       <default>"#ffffff"</default>

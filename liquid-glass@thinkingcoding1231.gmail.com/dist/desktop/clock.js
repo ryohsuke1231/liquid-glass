@@ -44,8 +44,19 @@ export class GlassClock {
     shown = true;
     _env;
     _glass;
+    // The date drawn as glass, like the digits, when the settings ask for it.
+    _dateGlass;
+    // The date drawn as text, or while its glass is being made.
     _date;
     _source;
+    _dateSource;
+    _dateTexture = null;
+    _dateSize = [1, 1];
+    _dateInk = [0, 1];
+    // The date text and font the glass was last asked for; '' until then.
+    _dateWanted = '';
+    _dateText = '';
+    _dateToken = 0;
     // The font, size and shape the digits are made in; null until there is one.
     _font = null;
     // The digits for the time shown and for the next minute, made ahead so the
@@ -84,9 +95,18 @@ export class GlassClock {
         this._glass.setPadding(0);
         this._glass.setIsDock(false);
         this._glass.setShadowMaxRadius(SHADOW_REACH);
+        this._dateGlass = new BackdropGlass({
+            extensionPath: env.path, settings: env.settings, logger: env.logger, owner: 'desktop-clock-date', shapeTexture: true, underWindows: true,
+        });
+        this._dateGlass.setPadding(0);
+        this._dateGlass.setIsDock(false);
+        this._dateGlass.setShadowMaxRadius(SHADOW_REACH);
+        this._dateGlass.visible = false;
         this._source = new DigitsSource(env.path, env.logger);
+        this._dateSource = new DigitsSource(env.path, env.logger, 'the clock date\'s worker');
         this._date = new St.Label({ style_class: 'liquid-glass-clock-date' });
         this.actor.add_child(this._glass);
+        this.actor.add_child(this._dateGlass);
         this.actor.add_child(this._date);
         connectClicks(this.actor, () => { }, (x, y) => env.menu(this, x, y));
         this._adaptive = new AdaptiveTextColor(() => [this._date], () => [this._glass], env.logger, 'clock');
@@ -98,6 +118,7 @@ export class GlassClock {
             });
         watch('glass-clock-format', () => this._tick());
         watch('glass-clock-show-date', () => this._tick());
+        watch('glass-clock-date-glass', () => this._tick());
         for (const key of ['tint-color', 'tint-strength', 'blur-radius', 'brightness', 'contrast', 'saturation'])
             watch(`glass-clock-${key}`, () => this._applyMaterial());
         for (const key of ['enable-adaptive-text-color', 'sample-interval-ms', 'adaptive-text-preference'])
@@ -158,13 +179,14 @@ export class GlassClock {
 
     _applyMaterial() {
         const s = this._env.settings;
-        const g = this._glass;
-        g.setTintColor(...hexToColorArray(s.get_string('glass-clock-tint-color')));
-        g.setTintStrength(s.get_double('glass-clock-tint-strength'));
-        g.setBlurRadius(s.get_int('glass-clock-blur-radius'));
-        g.setBrightness(s.get_double('glass-clock-brightness'));
-        g.setContrast(s.get_double('glass-clock-contrast'));
-        g.setSaturation(s.get_double('glass-clock-saturation'));
+        for (const g of [this._glass, this._dateGlass]) {
+            g.setTintColor(...hexToColorArray(s.get_string('glass-clock-tint-color')));
+            g.setTintStrength(s.get_double('glass-clock-tint-strength'));
+            g.setBlurRadius(s.get_int('glass-clock-blur-radius'));
+            g.setBrightness(s.get_double('glass-clock-brightness'));
+            g.setContrast(s.get_double('glass-clock-contrast'));
+            g.setSaturation(s.get_double('glass-clock-saturation'));
+        }
     }
 
     _syncAdaptive() {
@@ -183,6 +205,61 @@ export class GlassClock {
             return chosen;
         const ui = Pango.FontDescription.from_string(this._interfaceSettings.get_string('font-name'));
         return `${ui.get_family() ?? 'Sans'} Bold`;
+    }
+
+    // The font the date is cut from: the clock's, at the date's size.
+    _dateRequest() {
+        const size = Math.max(11, Math.round(this._env.settings.get_int('glass-clock-size') * DATE_SIZE_RATIO));
+        return { extensionPath: this._env.path, font: this._fontDescription(), size, stretch: 1, height: 1, style: 'even' };
+    }
+
+    _dateKey() {
+        const request = this._dateRequest();
+        return `${request.font}|${request.size}|${this._dateText}`;
+    }
+
+    // The date as glass once there is one, and as text until then or when turned off.
+    _syncDate() {
+        const s = this._env.settings;
+        const show = s.get_boolean('glass-clock-show-date');
+        const glass = show && s.get_boolean('glass-clock-date-glass') && !!this._dateTexture;
+        this._dateGlass.visible = glass;
+        this._date.visible = show && !glass;
+        this._sizeChanged = true;
+    }
+
+    _queueDateGlass() {
+        if (!this._env.settings.get_boolean('glass-clock-show-date') ||
+            !this._env.settings.get_boolean('glass-clock-date-glass'))
+            return;
+        const key = this._dateKey();
+        if (key === this._dateWanted)
+            return;
+        this._dateWanted = key;
+        const token = ++this._dateToken;
+        this._dateSource.make({ ...this._dateRequest(), text: this._dateText }).then(digits => {
+            if (token !== this._dateToken)
+                return;
+            const texture = Cogl.Texture2D.new_from_data(coglContext(), digits.width, digits.height * 2, Cogl.PixelFormat.RGBA_8888, digits.width * 4, digits.bytes);
+            this._dateTexture = texture;
+            this._dateSize = [digits.width, digits.height];
+            this._dateInk = [digits.inkTop, digits.inkBottom];
+            this._dateGlass.set_size(digits.width, digits.height);
+            this._dateGlass.setResolution(digits.width, digits.height);
+            this._dateGlass.setGlassGeometry(0, 0, digits.width, digits.height);
+            this._dateGlass.setShapeTexture(texture, FIELD_RANGE, digits.band);
+            this._adaptive.invalidate();
+            this._syncDate();
+        }).catch(e => {
+            if (token !== this._dateToken)
+                return;
+            // Tried again at the next minute.
+            this._dateWanted = '';
+            this._dateTexture = null;
+            if (!(e instanceof GLib.Error && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)))
+                this._env.logger.error(`[Liquid Glass] Could not draw the clock's date: ${e}`);
+            this._syncDate();
+        });
     }
 
     _queueFont() {
@@ -232,6 +309,8 @@ export class GlassClock {
         this._font = next;
         this._prepared.clear();
         this._date.set_style(`font-size: ${Math.max(11, Math.round(next.size * DATE_SIZE_RATIO))}px;`);
+        this._dateWanted = '';
+        this._dateToken++;
         this._text = '';
         this._tick();
     }
@@ -282,10 +361,11 @@ export class GlassClock {
         if (this._timerId)
             GLib.Source.remove(this._timerId);
         const now = GLib.DateTime.new_now_local();
-        this._date.visible = this._env.settings.get_boolean('glass-clock-show-date');
         this._date.text = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+        this._dateText = this._date.text;
         this._setText(this._timeText(now)); // Set glass clock's text
-        this._sizeChanged = true;
+        this._queueDateGlass();
+        this._syncDate();
         const wait = 60 - now.get_seconds() + 0.05;
         this._timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.ceil(wait * 1000), () => {
             this._timerId = 0;
@@ -351,23 +431,42 @@ export class GlassClock {
     }
 
     // The date above the digits; the field's margin is mostly empty, so the
-    // label goes into it.
+    // label or the date's glass goes into it.
     _layout() {
         const [fw, fh] = this._fieldSize;
         const [rx, ry] = this._fieldScale.map(k => FIELD_RANGE * k); // Scale the margins
-        const [, dateH] = this._date.visible ? this._date.get_preferred_height(-1) : [0, 0];
-        const [, dateW] = this._date.visible ? this._date.get_preferred_width(-1) : [0, 0];
-        const glassY = Math.max(dateH + DATE_GAP - ry, 0);
+        const glassDate = this._dateGlass.visible;
+        let [dateW, dateH] = [0, 0];
+        if (glassDate) {
+            [dateW, dateH] = this._dateSize;
+        }
+        else if (this._date.visible) {
+            [, dateH] = this._date.get_preferred_height(-1);
+            [, dateW] = this._date.get_preferred_width(-1);
+        }
+        // The date's glass is a field around its ink, so the clock moves down by
+        // what lies below the date's ink, less the clock's own empty top margin.
+        const below = glassDate ? dateH - this._dateInk[1] - 1 : dateH;
+        const glassY = Math.round(Math.max(below + DATE_GAP - ry, 0));
         const width = Math.max(fw, dateW);
         const glassX = Math.round((width - fw) / 2);
         this._glass.set_position(glassX, glassY);
         const dateX = Math.round((width - dateW) / 2);
-        const dateY = Math.max(glassY + ry - DATE_GAP - dateH, 0); // Ususally 0
-        this._date.set_position(dateX, dateY);
+        const dateY = Math.round(Math.max(glassY + ry - DATE_GAP - below, 0));
+        if (glassDate)
+            this._dateGlass.set_position(dateX, dateY);
+        else
+            this._date.set_position(dateX, dateY);
         this._size = [Math.ceil(width), Math.ceil(glassY + fh)];
         this.actor.set_size(...this._size);
         let [x0, y0, x1, y1] = [glassX + rx, glassY + ry, glassX + fw - rx, glassY + fh - ry];
-        if (this._date.visible) {
+        if (glassDate) {
+            const inkTop = this._dateInk[0];
+            x0 = Math.min(x0, dateX + FIELD_RANGE);
+            x1 = Math.max(x1, dateX + dateW - FIELD_RANGE);
+            y0 = Math.min(y0, dateY + inkTop);
+        }
+        else if (this._date.visible) {
             x0 = Math.min(x0, dateX);
             x1 = Math.max(x1, dateX + dateW);
             y0 = Math.min(y0, dateY);
@@ -377,6 +476,8 @@ export class GlassClock {
 
     refreshBackdrop(ms) {
         this._glass.keepFresh(ms);
+        if (this._dateGlass.visible)
+            this._dateGlass.keepFresh(ms);
     }
 
     size() {
@@ -397,6 +498,10 @@ export class GlassClock {
             ensureGlassAllocated(this._glass);
             this._syncOcclusion();
             this._glass.syncSources();
+            if (this._dateGlass.visible) {
+                ensureGlassAllocated(this._dateGlass);
+                this._dateGlass.syncSources();
+            }
         }
         return changed;
     }
@@ -417,11 +522,15 @@ export class GlassClock {
         this._depth?.destroy();
         this._depth = null;
         this._occlusionTexture = null;
+        this._dateToken++;
         this._source.destroy();
+        this._dateSource.destroy();
         this._font = null;
         this._shownFont = null;
         this._prepared.clear();
+        this._dateTexture = null;
         this._glass.cleanup();
+        this._dateGlass.cleanup();
         if (isActorValid(this.actor))
             this.actor.destroy();
     }
@@ -437,9 +546,9 @@ export class DigitsSource {
     _local = null;
     _cancellable = new Gio.Cancellable();
 
-    constructor(extensionPath, _logger) {
+    constructor(extensionPath, _logger, name = 'clock\'s worker') {
         this._logger = _logger;
-        this._worker = new WorkerProcess(`${extensionPath}/dist/workers/digitsWorker.js`, 'clock\'s worker', _logger);
+        this._worker = new WorkerProcess(`${extensionPath}/dist/workers/digitsWorker.js`, name, _logger);
     }
 
     /** Rejects when the digits cannot be made. */
@@ -463,7 +572,10 @@ export class DigitsSource {
                     }
                 });
             });
-            return { bytes, width: message.width, height: message.height, band: message.band, digitHeight: message.digitHeight };
+            return {
+                bytes, width: message.width, height: message.height, band: message.band, digitHeight: message.digitHeight,
+                inkTop: message.inkTop, inkBottom: message.inkBottom,
+            };
         }
         finally {
             file.delete_async(GLib.PRIORITY_DEFAULT, null, (_f, res) => {

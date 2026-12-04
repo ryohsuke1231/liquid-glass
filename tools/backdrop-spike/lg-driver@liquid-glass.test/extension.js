@@ -3851,7 +3851,10 @@ export default class LgDriver extends Extension {
       settings.set_double('glass-clock-stretch', Number(GLib.getenv('LG_DRV_CLOCK_STRETCH') ?? 1.3));
       const font = GLib.getenv('LG_DRV_CLOCK_FONT');
       if (font !== null) settings.set_string('glass-clock-font', font);
-      settings.set_boolean('glass-clock-show-date', false);
+      // $LG_DRV_CLOCK_DATE=1 shows the date above it; $LG_DRV_CLOCK_DATE_GLASS picks whether the date is glass.
+      settings.set_boolean('glass-clock-show-date', GLib.getenv('LG_DRV_CLOCK_DATE') === '1');
+      const dateGlass = GLib.getenv('LG_DRV_CLOCK_DATE_GLASS');
+      if (dateGlass !== null) settings.set_boolean('glass-clock-date-glass', dateGlass === '1');
       // $LG_DRV_CLOCK_TEXT shows that instead of the time.
       const text = GLib.getenv('LG_DRV_CLOCK_TEXT');
       if (text) (await this._lgModule('desktop/clock.js')).GlassClock.prototype._timeText = () => text;
@@ -4206,7 +4209,7 @@ export default class LgDriver extends Extension {
     }
     if (parts.includes('clock')) {
       settings.set_boolean('enable-glass-clock', true);
-      await sleep(3000);
+      await sleep(Number(GLib.getenv('LG_DRV_CLOCK_WAIT') ?? 3000));
       await shot('clock', [m.x, m.y, m.width, m.height]);
       for (const position of ['top-left', 'bottom-right']) {
         settings.set_string('glass-clock-position', position);

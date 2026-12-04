@@ -977,6 +977,8 @@ export interface TextFace {
   bounds(text: string, scale: number): Box;
   /** Where each character of `text` starts, px. */
   offsets(text: string): number[];
+  /** How wide `text` is, px. */
+  advance(text: string): number;
   /** The top of the digits and the baseline, px from the line's top. */
   digitBand(): [number, number];
   /** Fills `text` on `cr` at `scale` times the size, the line's top left at the origin. */
@@ -1029,6 +1031,7 @@ export function pangoFace(description: string, size: number): TextFace {
         return x;
       });
     }),
+    advance: text => measuring(cr => layoutFor(cr, font, text).get_pixel_size()[0]),
     digitBand: () => measuring(cr => {
       const digits = layoutFor(cr, font, '0123456789');
       const [ink] = digits.get_pixel_extents();
@@ -1068,6 +1071,7 @@ export function fileFace(font: TrueTypeFont, size: number): TextFace {
         return x;
       });
     },
+    advance: text => glyphs(text).reduce((sum, g) => sum + g.advance * unit, 0),
     digitBand: () => [Math.min(...glyphs('0123456789').map(g => ascent - g.yMax * unit)), ascent],
     draw: (cr, text, scale) => {
       const s = unit * scale;
@@ -1077,6 +1081,63 @@ export function fileFace(font: TrueTypeFont, size: number): TextFace {
         pen += g.advance * s;
       }
       cr.fill();
+    },
+  };
+}
+
+/**
+ * A shipped font for the characters it has, and Pango (which finds a font
+ * for them) for the rest: the clock's date may be in a language the shipped
+ * font has no letters for. Each stretch of one font is laid out as a whole,
+ * so a script that joins its letters is still shaped.
+ */
+export function mixedFace(own: TrueTypeFont, face: TextFace, fallback: TextFace): TextFace {
+  const faceFor = (ch: string) => own.hasCodePoint(ch.codePointAt(0)!) ? face : fallback;
+  const runs = (text: string) => {
+    const out: { face: TextFace, text: string }[] = [];
+    for (const ch of text) {
+      const f = faceFor(ch);
+      const last = out[out.length - 1];
+      if (last?.face === f) last.text += ch;
+      else out.push({ face: f, text: ch });
+    }
+    return out;
+  };
+  return {
+    bounds: (text, scale) => {
+      let pen = 0;
+      const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+      for (const run of runs(text)) {
+        const b = run.face.bounds(run.text, scale);
+        box.x0 = Math.min(box.x0, pen + b.x0);
+        box.y0 = Math.min(box.y0, b.y0);
+        box.x1 = Math.max(box.x1, pen + b.x1);
+        box.y1 = Math.max(box.y1, b.y1);
+        pen += run.face.advance(run.text) * scale;
+      }
+      if (box.x0 === Infinity) return { x0: 0, y0: 0, x1: 0, y1: 0 };
+      return { x0: Math.floor(box.x0), y0: Math.floor(box.y0), x1: Math.ceil(box.x1), y1: Math.ceil(box.y1) };
+    },
+    offsets: text => {
+      const out: number[] = [];
+      let pen = 0;
+      for (const run of runs(text)) {
+        out.push(...run.face.offsets(run.text).map(x => pen + x));
+        pen += run.face.advance(run.text);
+      }
+      return out;
+    },
+    advance: text => runs(text).reduce((sum, run) => sum + run.face.advance(run.text), 0),
+    digitBand: () => face.digitBand(),
+    draw: (cr, text, scale) => {
+      let pen = 0;
+      for (const run of runs(text)) {
+        cr.save();
+        cr.translate(pen, 0);
+        run.face.draw(cr, run.text, scale);
+        cr.restore();
+        pen += run.face.advance(run.text) * scale;
+      }
     },
   };
 }
@@ -1409,6 +1470,9 @@ export interface Digits {
   band: number;
   // The digits' height in the font as it is, px.
   digitHeight: number;
+  // The top and bottom rows of the field that the text's ink covers.
+  inkTop: number;
+  inkBottom: number;
 }
 
 export function fontKey(r: DigitsRequest): string {
@@ -1438,9 +1502,21 @@ export class DigitsMaker {
     const band = Math.min(Math.max(maxDepth(field), 2), MAX_BAND);
     const lens = await softenedInSteps(field, band * LENS_SOFTNESS, () => fields.pause());
     await fields.pause();
+    // Where the ink is, so the date's glass can be placed by it.
+    let inkTop = field.height, inkBottom = -1;
+    for (let y = 0; y < field.height; y++) {
+      for (let x = 0; x < field.width; x++) {
+        if (field.data[y * field.width + x] < 0) {
+          inkTop = Math.min(inkTop, y);
+          inkBottom = Math.max(inkBottom, y);
+          break;
+        }
+      }
+    }
+    if (inkBottom < 0) [inkTop, inkBottom] = [0, field.height - 1];
     return {
       bytes: encodeFields(field, lens, FIELD_RANGE), width: field.width, height: field.height, band,
-      digitHeight: fields.digitHeight
+      digitHeight: fields.digitHeight, inkTop, inkBottom
     };
   }
 
@@ -1466,7 +1542,8 @@ export class DigitsMaker {
         }
       });
     });
-    return fileFace(new TrueTypeFont(bytes), request.size);
+    const font = new TrueTypeFont(bytes);
+    return mixedFace(font, fileFace(font, request.size), pangoFace(request.font, request.size));
   }
 
   destroy(): void {
