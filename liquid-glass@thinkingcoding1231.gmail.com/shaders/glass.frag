@@ -624,6 +624,18 @@ float shapeHalfSD(vec2 p, float part) {
 
 float shapeTextureSD(vec2 p) { return shapeHalfSD(p, 0.0); }
 float shapeLensSD(vec2 p) { return shapeHalfSD(p, 1.0); }
+
+// A glyph's outline turns in a small radius, so its rim band cannot be as
+// narrow as a rectangle's: the crest would be a single pixel wide and step
+// from column to column along the curve.
+const float SHAPE_RIM_MIN = 3.2;
+
+// How much of the rim's band falls on p (see edgeBand below), with half a
+// pixel of softness so the crest does not snap to one side of a pixel.
+float shapeRimBand(vec2 p, float width) {
+    float d = shapeTextureSD(p);
+    return 1.0 - smoothstep(0.0, max(width, SHAPE_RIM_MIN), sqrt(d * d + 0.25));
+}
 #endif
 
 #ifdef LG_SHAPE_TEXTURE
@@ -1452,7 +1464,23 @@ void main() {
     // The rim band. The width is kept above 0 for smoothstep(), and the step()
     // makes a rim width of 0 really turn it off.
     float safeRimWidth = max(rim_width, 0.001);
+#ifdef LG_SHAPE_TEXTURE
+    // On a glyph's curve the rim is a pixel-wide highlight, and sampled once
+    // per pixel it jumps from column to column, which reads as a jagged edge.
+    // Average it over four points of the pixel where the band falls.
+    float bandWidth = max(safeRimWidth, SHAPE_RIM_MIN);
+    float edgeBand = 0.0;
+    if (abs(d) < bandWidth + 1.0) {
+        vec2 q = vec2(0.375, 0.125);
+        edgeBand = 0.25 * (shapeRimBand(local_pos + vec2(-q.x, -q.y), bandWidth) +
+                           shapeRimBand(local_pos + vec2( q.x, -q.y), bandWidth) +
+                           shapeRimBand(local_pos + vec2(-q.x,  q.y), bandWidth) +
+                           shapeRimBand(local_pos + vec2( q.x,  q.y), bandWidth));
+    }
+    edgeBand *= step(0.0005, rim_width);
+#else
     float edgeBand = (1.0 - smoothstep(0.0, safeRimWidth, abs(d))) * step(0.0005, rim_width);
+#endif
 
     float rimDot = 1.0 - max(dot(lightNormal, viewDir), 0.0);
     float rimFresnel = pow(max(rimDot, 0.0), max(rim_power, 0.001));
