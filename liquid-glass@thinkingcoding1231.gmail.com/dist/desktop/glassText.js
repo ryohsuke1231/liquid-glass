@@ -234,8 +234,8 @@ export async function softenedInSteps(field, sigma, pause) {
 const SIDE_NORMAL = 0.9;
 // How far (px) the traced outline may stray from the pixels' edge.
 const TRACE_TOLERANCE = 0.2;
-// The tall 8's outline is seen through the glass, where its facets show; it keeps more points.
-const JOIN_TOLERANCE = 0.02;
+// A tall glyph's outline is seen through the glass, where its facets show, so it keeps more points.
+const TALL_TOLERANCE = 0.02;
 // Corners rounded off by less than this many strokes are made sharp (see sharpenCorners()).
 const CORNER_SIZE = 0.3;
 // A corner whose moved lines meet further out than this many times the move
@@ -635,6 +635,133 @@ export function restroke(loops, pen, stretch, tolerance = TRACE_TOLERANCE) {
     const corner = CORNER_SIZE * Math.min(across, tall);
     return loops.map(loop => moveOutline(sharpenCorners(simplify(loop, tolerance), corner), move))
         .filter(loop => loop.length);
+}
+
+// A stroke that ends on a short flat (the middle of an 8, where its bowls
+// join) reads as a wall once the glyph is made taller: the outline comes in
+// at an angle from both sides and stops on the flat. The two sides, continued,
+// meet in a point just inside the flat, which is the shape a pen would leave.
+// This replaces each such flat with that point.
+// The edges either side of the flat, fitted between these fractions of the
+// flat's height from it, say which way they run.
+const FLAT_LIP_NEAR = 0.4;
+const FLAT_LIP_FAR = 1.6;
+// The point may lie up to this many times the flat's height inside it.
+const FLAT_END_REACH = 3;
+
+function outlineBox(loop) {
+    let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < loop.length; i += 2) {
+        x0 = Math.min(x0, loop[i]);
+        x1 = Math.max(x1, loop[i]);
+        y0 = Math.min(y0, loop[i + 1]);
+        y1 = Math.max(y1, loop[i + 1]);
+    }
+    return [x0, y0, x1, y1];
+}
+
+// One flat end of `loop` in `band` (its rows), on the left side when `side`
+// is 1 and on the right when it is -1, made into a point.
+function sharpenFlatEnd(loop, band, side) {
+    const n = loop.length / 2;
+    if (n < 8)
+        return loop;
+    const [x0, , x1] = outlineBox(loop);
+    const centre = (x0 + x1) / 2;
+    const at = (k) => {
+        const i = ((k % n) + n) % n;
+        return [loop[2 * i], loop[2 * i + 1]];
+    };
+    // The end of the flat: the point nearest the middle of the glyph among
+    // those in the band on this side.
+    let tip = -1;
+    for (let k = 0; k < n; k++) {
+        const [x, y] = at(k);
+        if (y < band[0] || y > band[1] || side * (x - centre) >= 0)
+            continue;
+        if (tip < 0 || side * (x - at(tip)[0]) > 0)
+            tip = k;
+    }
+    if (tip < 0)
+        return loop;
+    const tipX = at(tip)[0];
+    const onFlat = (k) => Math.abs(at(k)[0] - tipX) <= 1 && at(k)[1] >= band[0] - 1 && at(k)[1] <= band[1] + 1;
+    let a = tip, b = tip;
+    while (b - a < 15 && onFlat(a - 1))
+        a--;
+    while (b - a < 15 && onFlat(b + 1))
+        b++;
+    let [top, bottom] = [Infinity, -Infinity];
+    for (let k = a; k <= b; k++) {
+        const y = at(k)[1];
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+    }
+    const flat = bottom - top;
+    // A flat much taller than the band is a stroke's side, not an end.
+    if (flat < 1 || flat > (band[1] - band[0]) / 2)
+        return loop;
+    const lip = (from, step) => {
+        const xs = [], ys = [];
+        let walked = 0;
+        for (let c = 0, k = from; c < n && walked <= FLAT_LIP_FAR * flat; c++, k += step) {
+            const [x, y] = at(k);
+            walked += Math.hypot(x - at(k + step)[0], y - at(k + step)[1]);
+            if (walked >= FLAT_LIP_NEAR * flat) {
+                xs.push(x);
+                ys.push(y);
+            }
+        }
+        if (xs.length < 3)
+            return null;
+        const midX = xs.reduce((s, v) => s + v, 0) / xs.length;
+        const midY = ys.reduce((s, v) => s + v, 0) / ys.length;
+        let sxx = 0, sxy = 0;
+        for (let i = 0; i < xs.length; i++) {
+            sxx += (xs[i] - midX) ** 2;
+            sxy += (xs[i] - midX) * (ys[i] - midY);
+        }
+        if (sxx < 1e-9)
+            return null;
+        const m = sxy / sxx;
+        return [m, midY - m * midX];
+    };
+    const before = lip(a, -1), after = lip(b, 1);
+    if (!before || !after || Math.abs(before[0] - after[0]) < 0.05)
+        return loop;
+    const x = (after[1] - before[1]) / (before[0] - after[0]);
+    const y = before[0] * x + before[1];
+    const reach = side * (x - tipX);
+    if (reach <= 0.5 || reach > FLAT_END_REACH * flat || side * (x - centre) >= 0)
+        return loop;
+    if (y < band[0] - flat || y > band[1] + flat)
+        return loop;
+    const inFlat = new Uint8Array(n);
+    for (let k = a; k <= b; k++)
+        inFlat[((k % n) + n) % n] = 1;
+    const out = [];
+    for (let c = 0; c < n; c++) {
+        const k = ((b + 1 + c) % n + n) % n;
+        if (!inFlat[k])
+            out.push(loop[2 * k], loop[2 * k + 1]);
+    }
+    out.push(x, y);
+    return out;
+}
+
+// The outlines `loops` with the flat ends of a waist in `band` made into
+// points (see sharpenFlatEnd()).
+function sharpenWaist(loops, band) {
+    let outer = 0, largest = -1;
+    loops.forEach((loop, i) => {
+        const [x0, y0, x1, y1] = outlineBox(loop);
+        const area = (x1 - x0) * (y1 - y0);
+        if (area > largest)
+            [outer, largest] = [i, area];
+    });
+    let loop = sharpenFlatEnd(loops[outer], band, 1);
+    loop = sharpenFlatEnd(loop, band, -1);
+    return loops.map((l, i) => i === outer ? loop : l);
 }
 
 /** Coverage `alpha` (`w` x `h`) of a glyph drawn `stretch` times as tall, its strokes as thick as `pen` draws them. */
@@ -1276,7 +1403,6 @@ export class GlyphFields {
     stretch;
     height;
     style;
-    joinHold;
     _glyphs = new Map();
     // Cancels the reads still running when the fields are no longer wanted.
     cancellable = new Gio.Cancellable();
@@ -1289,13 +1415,12 @@ export class GlyphFields {
     // The pauses waiting for the main loop, and how to give each up.
     _pauses = new Map();
 
-    constructor(_face, range, stretch = 1, height = 1, style = 'even', joinHold = false) {
+    constructor(_face, range, stretch = 1, height = 1, style = 'even') {
         this._face = _face;
         this.range = range;
         this.stretch = stretch;
         this.height = height;
         this.style = style;
-        this.joinHold = joinHold;
         this._band = _face.digitBand();
         this.digitHeight = Math.max(this._band[1] - this._band[0], 1);
         this.cancellable.connect(() => {
@@ -1379,9 +1504,9 @@ export class GlyphFields {
         // which leaves a traced outline with corners on them: each is drawn as the
         // font has it and moved to where the even stretch takes its middle.
         const dots = ch === ':' && !!tall?.even;
-        // Space Grotesk's 8 keeps its waist when made taller, so it is spaced as
-        // rows from the unstretched glyph, even in the evenly stretched style.
-        const joinGlyph = this.joinHold && ch === '8' && !!tall && !dots;
+        // An 8 keeps its waist when made taller, so it is spaced as rows from the
+        // unstretched glyph, even in the evenly stretched style.
+        const joinGlyph = ch === '8' && !!tall && !dots;
         const big = await rasterize(this._face, ch, SUPERSAMPLE, this.stretch, tall?.even && !dots && !joinGlyph ? tall : null, this.range * SUPERSAMPLE, this.cancellable);
         const { width } = big;
         let { alpha, height, originY } = big;
@@ -1428,14 +1553,16 @@ export class GlyphFields {
                 height += tall.extra;
             }
             await this.pause();
-            // The waist keeps the font's own shape, including its sharp notch, and is not restroked.
+            // The waist keeps the font's own shape and is not restroked.
             if (joinFinal) {
                 const band = joinFinal;
                 const base = stretch;
                 stretch = (y, ny, depth) => y >= band[0] && y <= band[1] ? 1 : base(y, ny, depth);
             }
-            loops = restroke(loops, tall.pen, stretch, joinGlyph ? JOIN_TOLERANCE : TRACE_TOLERANCE);
+            loops = restroke(loops, tall.pen, stretch, TALL_TOLERANCE);
             await this.pause();
+            if (joinFinal)
+                loops = sharpenWaist(loops, joinFinal);
             alpha = fillOutlines(loops, width, height);
         }
         await this.pause();
@@ -1537,12 +1664,6 @@ const MAX_BAND = 22;
 // corner's bisector.
 const LENS_SOFTNESS = 0.35;
 
-// Space Grotesk's 8 joins its bowls with a wide flat bar, which restroke()
-// would draw out into a neck; other fonts join them in a pinch and need no help.
-function holdsJoin(font) {
-    return font === 'Space Grotesk' || font.startsWith('Space Grotesk ');
-}
-
 export function fontKey(r) {
     return `${r.font}|${r.size}|${r.stretch}|${r.height}|${r.style}`;
 }
@@ -1559,7 +1680,7 @@ export class DigitsMaker {
         if (key !== this._key || !this._fields) {
             this._fields?.then(old => old.cancellable.cancel(), () => { });
             this._key = key;
-            this._fields = this._face(request).then(face => new GlyphFields(face, FIELD_RANGE, request.stretch, request.height, request.style, holdsJoin(request.font)));
+            this._fields = this._face(request).then(face => new GlyphFields(face, FIELD_RANGE, request.stretch, request.height, request.style));
             this._fields.catch(() => {
                 if (this._key === key)
                     this._fields = null;

@@ -590,22 +590,14 @@ float shapeDistanceAt(vec2 texel, vec2 texSize) {
     return mix(-shape_range, shape_range, (c.r * 65280.0 + c.g * 255.0) / 65535.0);
 }
 
-// The outline's distance at p, bilinear.
-float shapeTextureSD(vec2 p) {
+// The distance at p from one half of the texture (`part` 0 is the outline, 1
+// the softened copy), as a cubic B-spline of the texels from four bilinear
+// taps: its slope is continuous, where a bilinear one steps at every texel and
+// the glass would show the texels as facets along a curve.
+float shapeHalfSD(vec2 p, float part) {
     vec2 size = max(vec2(dock_w, dock_h), vec2(1.0));
     vec2 st = p / size + 0.5;
     // Past the field's rect the distance keeps growing.
-    vec2 beyond = max(abs(st - 0.5) - 0.5, 0.0) * size;
-    vec2 texel = clamp(st * size, vec2(0.5), size - 0.5);
-    return shapeDistanceAt(texel, size * vec2(1.0, 2.0)) + length(beyond);
-}
-
-// The softened distance at p, as a cubic B-spline of the texels from four
-// bilinear taps: its slope is continuous, where a bilinear one steps at every
-// texel and the lens would show the texels as facets.
-float shapeLensSD(vec2 p) {
-    vec2 size = max(vec2(dock_w, dock_h), vec2(1.0));
-    vec2 st = p / size + 0.5;
     vec2 beyond = max(abs(st - 0.5) - 0.5, 0.0) * size;
     vec2 t = clamp(st, vec2(0.0), vec2(1.0)) * size - 0.5;
     vec2 i = floor(t);
@@ -618,16 +610,20 @@ float shapeLensSD(vec2 p) {
     vec2 w3 = f3 / 6.0;
     vec2 g0 = w0 + w1;
     vec2 g1 = w2 + w3;
-    // Texel centres of the taps, kept inside the bottom half.
-    vec2 lo = vec2(0.5, size.y + 0.5);
-    vec2 hi = vec2(size.x - 0.5, size.y * 2.0 - 0.5);
-    vec2 h0 = clamp(i - 0.5 + w1 / g0 + vec2(0.0, size.y), lo, hi);
-    vec2 h1 = clamp(i + 1.5 + w3 / g1 + vec2(0.0, size.y), lo, hi);
+    // Texel centres of the taps, kept inside this half.
+    vec2 row = vec2(0.0, part * size.y);
+    vec2 lo = vec2(0.5, row.y + 0.5);
+    vec2 hi = vec2(size.x - 0.5, row.y + size.y - 0.5);
+    vec2 h0 = clamp(i - 0.5 + w1 / g0 + row, lo, hi);
+    vec2 h1 = clamp(i + 1.5 + w3 / g1 + row, lo, hi);
     vec2 texSize = size * vec2(1.0, 2.0);
     float d = g0.y * (g0.x * shapeDistanceAt(h0, texSize) + g1.x * shapeDistanceAt(vec2(h1.x, h0.y), texSize)) +
               g1.y * (g0.x * shapeDistanceAt(vec2(h0.x, h1.y), texSize) + g1.x * shapeDistanceAt(h1, texSize));
     return d + length(beyond);
 }
+
+float shapeTextureSD(vec2 p) { return shapeHalfSD(p, 0.0); }
+float shapeLensSD(vec2 p) { return shapeHalfSD(p, 1.0); }
 #endif
 
 #ifdef LG_SHAPE_TEXTURE
