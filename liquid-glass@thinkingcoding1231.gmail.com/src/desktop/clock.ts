@@ -71,6 +71,8 @@ export class GlassClock implements DesktopItem {
   private _dateTexture: Cogl.Texture | null = null;
   // The font size the date's texture was made at, for stretching it while a new one is made.
   private _dateTextureSize = 0;
+  // The font the date's texture was made in, so an old one is not shown after a font change.
+  private _dateTextureFont = '';
   private _dateSize: [number, number] = [1, 1];
   private _dateInk: [number, number] = [0, 1];
   private _dateInkX: [number, number] = [0, 1];
@@ -147,6 +149,7 @@ export class GlassClock implements DesktopItem {
     watch('glass-clock-date-scale', () => this._syncDateSize());
     watch('glass-clock-date-weight', () => {
       this._syncDateLabelStyle();
+      this._syncDate();
       this._queueDateFont();
     });
     watch('glass-clock-date-position', () => { this._sizeChanged = true; });
@@ -261,20 +264,16 @@ export class GlassClock implements DesktopItem {
   private _dateRequest(): Omit<DigitsRequest, 'text'> {
     return {
       extensionPath: this._env.path, font: this._dateFontDescription(), size: this._dateFontSize(),
-      stretch: 1, height: 1, style: 'even',
+      stretch: 1, height: 1, style: 'even', ink: true,
     };
-  }
-
-  private _dateKey(): string {
-    const request = this._dateRequest();
-    return `${request.font}|${request.size}|${this._dateText}`;
   }
 
   // The date as glass once there is one, and as text until then or when turned off.
   private _syncDate(): void {
     const s = this._env.settings;
     const show = s.get_boolean('glass-clock-show-date');
-    const glass = show && s.get_boolean('glass-clock-date-glass') && !!this._dateTexture;
+    const glass = show && s.get_boolean('glass-clock-date-glass') && !!this._dateTexture &&
+      this._dateTextureFont === this._dateFontDescription();
     this._dateGlass.visible = glass;
     this._date.visible = show && !glass;
     this._sizeChanged = true;
@@ -306,7 +305,7 @@ export class GlassClock implements DesktopItem {
     if (!this._env.settings.get_boolean('glass-clock-show-date') ||
       !this._env.settings.get_boolean('glass-clock-date-glass')) return;
     const request = { ...this._dateRequest(), text: this._dateText };
-    const key = this._dateKey();
+    const key = `${request.font}|${request.size}|${request.text}`;
     if (key === this._dateWanted) return;
     this._dateWanted = key;
     const token = ++this._dateToken;
@@ -316,6 +315,7 @@ export class GlassClock implements DesktopItem {
         Cogl.PixelFormat.RGBA_8888, digits.width * 4, digits.bytes);
       this._dateTexture = texture;
       this._dateTextureSize = request.size;
+      this._dateTextureFont = request.font;
       this._dateSize = [digits.width, digits.height];
       this._dateInk = [digits.inkTop, digits.inkBottom];
       this._dateInkX = [digits.inkLeft, digits.inkRight];
@@ -331,6 +331,7 @@ export class GlassClock implements DesktopItem {
       this._dateWanted = '';
       this._dateTexture = null;
       this._dateTextureSize = 0;
+      this._dateTextureFont = '';
       if (!(e instanceof GLib.Error && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)))
         this._env.logger.error(`[Liquid Glass] Could not draw the clock's date: ${e}`);
       this._syncDate();
@@ -645,6 +646,7 @@ export class GlassClock implements DesktopItem {
     this._prepared.clear();
     this._dateTexture = null;
     this._dateTextureSize = 0;
+    this._dateTextureFont = '';
     this._dateRect = null;
     this._glass.cleanup();
     this._dateGlass.cleanup();

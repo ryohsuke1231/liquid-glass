@@ -3849,6 +3849,8 @@ export default class LgDriver extends Extension {
       settings.set_int('glass-clock-size', Number(GLib.getenv('LG_DRV_CLOCK_SIZE') ?? 240));
       settings.set_double('glass-clock-height', Number(GLib.getenv('LG_DRV_CLOCK_HEIGHT') ?? 1));
       settings.set_double('glass-clock-stretch', Number(GLib.getenv('LG_DRV_CLOCK_STRETCH') ?? 1.3));
+      const tall = GLib.getenv('LG_DRV_CLOCK_TALL');
+      if (tall !== null) settings.set_string('glass-clock-tall-style', tall);
       const font = GLib.getenv('LG_DRV_CLOCK_FONT');
       if (font !== null) settings.set_string('glass-clock-font', font);
       // $LG_DRV_CLOCK_DATE=1 shows the date above it; $LG_DRV_CLOCK_DATE_GLASS picks whether the date is glass.
@@ -3972,6 +3974,59 @@ export default class LgDriver extends Extension {
         await shot('dateedit-click', [m.x, m.y, m.width, m.height]);
       }
       layer._edit?.end();
+    }
+    if (parts.includes('datefont')) {
+      // Changes the clock's font with the date shown: the date's glass must be
+      // made again in the new font, not keep the old texture.
+      settings.set_string('glass-clock-font', 'Space Grotesk Light');
+      settings.set_string('glass-clock-position', 'center');
+      settings.set_int('glass-clock-size', 240);
+      settings.set_double('glass-clock-height', 1);
+      settings.set_double('glass-clock-stretch', 1.3);
+      settings.set_double('glass-clock-date-scale', Number(GLib.getenv('LG_DRV_CLOCK_DATE_SCALE') ?? 1));
+      settings.set_string('glass-clock-date-position', GLib.getenv('LG_DRV_CLOCK_DATE_POSITION') ?? 'above');
+      settings.set_boolean('glass-clock-date-glass', true);
+      settings.set_boolean('glass-clock-show-date', true);
+      settings.set_boolean('enable-glass-clock', true);
+      await sleep(Number(GLib.getenv('LG_DRV_CLOCK_WAIT') ?? 11000));
+      const lg = Extension.lookupByUUID(LG_UUID);
+      const layer = lg.stateObj?._desktopLayer ?? lg._desktopLayer;
+      const item = layer._items.get('clock');
+      const state = label => log(`datefont ${label}: font=${settings.get_string('glass-clock-font')} ` +
+        `wanted=${item._dateWanted} texSize=${item._dateTextureSize} texFont=${item._dateTextureFont} ` +
+        `tex=${!!item._dateTexture} rect=${JSON.stringify(item._dateRect?.map(Math.round))} ` +
+        `glass=${JSON.stringify(item._dateGlass.get_transformed_size().map(Math.round))} label=${item._date.visible}`);
+      state('before');
+      settings.set_string('glass-clock-date-weight', 'Bold');
+      await sleep(4000);
+      state('date weight bold');
+      settings.set_string('glass-clock-date-weight', '');
+      await sleep(4000);
+      state('date weight same');
+      settings.set_string('glass-clock-font', 'Barlow Condensed Light');
+      await sleep(150);
+      state('barlow early');
+      await sleep(4850);
+      state('barlow');
+      settings.set_string('glass-clock-font', 'Space Grotesk Bold');
+      await sleep(5000);
+      state('space bold');
+      settings.set_int('glass-clock-size', 250);
+      await sleep(5000);
+      state('size 250');
+      settings.set_string('glass-clock-date-weight', 'Bold');
+      await sleep(4000);
+      state('date bold');
+      settings.set_string('glass-clock-date-weight', '');
+      for (const font of ['Antonio Light', 'Sofia Sans Extra Condensed Light', 'Barlow Condensed Regular', 'Saira Extra Condensed SemiBold'])
+        settings.set_string('glass-clock-font', font);
+      settings.set_string('glass-clock-font', 'Space Grotesk Regular');
+      await sleep(6000);
+      state('rapid -> space regular');
+      const clock = findActor(global.window_group, 'liquid-glass-desktop-clock');
+      const [x, y] = clock.get_transformed_position();
+      const [w, h] = clock.get_transformed_size();
+      await shot('datefont', [x, y, w, h]);
     }
     if (parts.includes('clockkeys')) {
       // The arrow keys while the clock is moved and resized: plain, with Shift and with Control. The time is held

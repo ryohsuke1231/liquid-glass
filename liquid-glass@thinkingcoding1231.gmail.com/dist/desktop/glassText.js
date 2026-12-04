@@ -709,6 +709,40 @@ function medianStroke(longest) {
     return stroked.length ? stroked[stroked.length >> 1] : 1;
 }
 
+// The rows of a bar across the middle third of a glyph (the 8's waist),
+// which must keep their shape when the glyph is made taller. Returns the
+// first and last of them, or null when there is no such bar.
+function joinBand(alpha, w, h) {
+    const longest = new Float64Array(h);
+    let first = h, last = -1;
+    for (let y = 0; y < h; y++) {
+        let run = 0;
+        for (let x = 0; x < w; x++) {
+            const a = alpha[y * w + x];
+            run = a >= 128 ? run + 1 : 0;
+            if (run > longest[y])
+                longest[y] = run;
+            if (a > 0 && first === h)
+                first = y;
+            if (a > 0)
+                last = y;
+        }
+    }
+    if (last < 0)
+        return null;
+    const stroke = medianStroke(longest);
+    const from = first + (last - first) / 3, to = last - (last - first) / 3;
+    let bandFirst = -1, bandLast = -1;
+    for (let y = Math.ceil(from); y <= Math.floor(to); y++) {
+        if (longest[y] <= BAR_START * stroke)
+            continue;
+        if (bandFirst < 0)
+            bandFirst = y;
+        bandLast = y;
+    }
+    return bandFirst < 0 ? null : [bandFirst, bandLast];
+}
+
 // Follows each edge from row to row, nearest matches first, so strokes that
 // start or end beside it do not break it.
 function bandRows(alpha, w, top, bottom) {
@@ -1240,6 +1274,7 @@ export class GlyphFields {
     stretch;
     height;
     style;
+    joinHold;
     _glyphs = new Map();
     // Cancels the reads still running when the fields are no longer wanted.
     cancellable = new Gio.Cancellable();
@@ -1252,12 +1287,13 @@ export class GlyphFields {
     // The pauses waiting for the main loop, and how to give each up.
     _pauses = new Map();
 
-    constructor(_face, range, stretch = 1, height = 1, style = 'even') {
+    constructor(_face, range, stretch = 1, height = 1, style = 'even', joinHold = false) {
         this._face = _face;
         this.range = range;
         this.stretch = stretch;
         this.height = height;
         this.style = style;
+        this.joinHold = joinHold;
         this._band = _face.digitBand();
         this.digitHeight = Math.max(this._band[1] - this._band[0], 1);
         this.cancellable.connect(() => {
@@ -1353,16 +1389,26 @@ export class GlyphFields {
             await this.pause();
             let loops = traceOutlines(alpha, width, height);
             let stretch = () => tall.even ? tall.scale : 1;
+            // A glyph with two counters (the 8) joins them with a bar; hold that bar.
+            let join = this.joinHold && loops.length >= 3 ? joinBand(alpha, width, height) : null;
             if (!tall.even) {
                 const top = Math.min(Math.max(Math.round(tall.top + big.originY), 0), height - 1);
                 const bottom = Math.min(Math.max(Math.round(tall.bottom + big.originY), top + 1), height - 1);
                 await this.pause();
                 const lands = rowLandings(height, top, rowShares(alpha, width, top, bottom), tall.extra);
                 ({ loops, stretch } = spaceRows(loops, lands));
+                if (join)
+                    join = [lands[join[0]], lands[Math.min(join[1] + 1, lands.length - 1)]];
                 height += tall.extra;
             }
             await this.pause();
-            loops = restroke(loops, tall.pen, stretch);
+            // A bar across the middle of the glyph keeps the shape it has when the
+            // glyph grows, rather than being drawn out into a neck.
+            const band = join;
+            const withJoin = band ?
+                (y, ny, depth) => y >= band[0] && y <= band[1] ? 1 : stretch(y, ny, depth) :
+                stretch;
+            loops = restroke(loops, tall.pen, withJoin);
             await this.pause();
             alpha = fillOutlines(loops, width, height);
         }
@@ -1465,6 +1511,12 @@ const MAX_BAND = 22;
 // corner's bisector.
 const LENS_SOFTNESS = 0.35;
 
+// Space Grotesk's 8 joins its bowls with a wide flat bar, which restroke()
+// would draw out into a neck; other fonts join them in a pinch and need no help.
+function holdsJoin(font) {
+    return font === 'Space Grotesk' || font.startsWith('Space Grotesk ');
+}
+
 export function fontKey(r) {
     return `${r.font}|${r.size}|${r.stretch}|${r.height}|${r.style}`;
 }
@@ -1481,7 +1533,7 @@ export class DigitsMaker {
         if (key !== this._key || !this._fields) {
             this._fields?.then(old => old.cancellable.cancel(), () => { });
             this._key = key;
-            this._fields = this._face(request).then(face => new GlyphFields(face, FIELD_RANGE, request.stretch, request.height, request.style));
+            this._fields = this._face(request).then(face => new GlyphFields(face, FIELD_RANGE, request.stretch, request.height, request.style, holdsJoin(request.font)));
             this._fields.catch(() => {
                 if (this._key === key)
                     this._fields = null;
@@ -1493,19 +1545,22 @@ export class DigitsMaker {
         const lens = await softenedInSteps(field, band * LENS_SOFTNESS, () => fields.pause());
         await fields.pause();
         // Where the ink is, so the date's glass can be placed and sized by it.
-        let inkTop = field.height, inkBottom = -1, inkLeft = field.width, inkRight = -1;
-        for (let y = 0; y < field.height; y++) {
-            for (let x = 0; x < field.width; x++) {
-                if (field.data[y * field.width + x] >= 0)
-                    continue;
-                inkTop = Math.min(inkTop, y);
-                inkBottom = Math.max(inkBottom, y);
-                inkLeft = Math.min(inkLeft, x);
-                inkRight = Math.max(inkRight, x);
+        let [inkTop, inkBottom, inkLeft, inkRight] = [0, field.height - 1, 0, field.width - 1];
+        if (request.ink) {
+            [inkTop, inkBottom, inkLeft, inkRight] = [field.height, -1, field.width, -1];
+            for (let y = 0; y < field.height; y++) {
+                for (let x = 0; x < field.width; x++) {
+                    if (field.data[y * field.width + x] >= 0)
+                        continue;
+                    inkTop = Math.min(inkTop, y);
+                    inkBottom = Math.max(inkBottom, y);
+                    inkLeft = Math.min(inkLeft, x);
+                    inkRight = Math.max(inkRight, x);
+                }
             }
+            if (inkBottom < 0)
+                [inkTop, inkBottom, inkLeft, inkRight] = [0, field.height - 1, 0, field.width - 1];
         }
-        if (inkBottom < 0)
-            [inkTop, inkBottom, inkLeft, inkRight] = [0, field.height - 1, 0, field.width - 1];
         return {
             bytes: encodeFields(field, lens, FIELD_RANGE), width: field.width, height: field.height, band,
             digitHeight: fields.digitHeight, inkTop, inkBottom, inkLeft, inkRight
