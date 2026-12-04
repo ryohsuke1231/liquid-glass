@@ -235,6 +235,8 @@ export async function softenedInSteps(field: DistanceField, sigma: number, pause
 const SIDE_NORMAL = 0.9;
 // How far (px) the traced outline may stray from the pixels' edge.
 const TRACE_TOLERANCE = 0.2;
+// The tall 8's outline is seen through the glass, where its facets show; it keeps more points.
+const JOIN_TOLERANCE = 0.02;
 // Corners rounded off by less than this many strokes are made sharp (see sharpenCorners()).
 const CORNER_SIZE = 0.3;
 // A corner whose moved lines meet further out than this many times the move
@@ -599,14 +601,15 @@ export type StrokeStretch = (y: number, ny: number, depth: number) => number;
  * pulled back to the thickness a pen `pen` px across (upright strokes) and
  * tall (flat strokes) draws it at that angle.
  */
-export function restroke(loops: number[][], pen: [number, number], stretch: StrokeStretch): number[][] {
+export function restroke(loops: number[][], pen: [number, number], stretch: StrokeStretch,
+  tolerance = TRACE_TOLERANCE): number[][] {
   const [across, tall] = pen;
   const move = (nx: number, ny: number, _x: number, y: number) => {
     const width = Math.hypot(across * nx, tall * ny);
     return (Math.hypot(across * nx, stretch(y, ny, width) * tall * ny) - width) / 2;
   };
   const corner = CORNER_SIZE * Math.min(across, tall);
-  return loops.map(loop => moveOutline(sharpenCorners(simplify(loop, TRACE_TOLERANCE), corner), move))
+  return loops.map(loop => moveOutline(sharpenCorners(simplify(loop, tolerance), corner), move))
     .filter(loop => loop.length);
 }
 
@@ -1406,7 +1409,7 @@ export class GlyphFields {
         height += tall.extra;
       }
       await this.pause();
-      loops = restroke(loops, tall.pen, stretch);
+      loops = restroke(loops, tall.pen, stretch, joinGlyph ? JOIN_TOLERANCE : TRACE_TOLERANCE);
       await this.pause();
       alpha = fillOutlines(loops, width, height);
     }
