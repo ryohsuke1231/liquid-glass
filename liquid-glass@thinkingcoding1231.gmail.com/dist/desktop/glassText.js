@@ -1399,28 +1399,24 @@ export class GlyphFields {
                 const top = Math.min(Math.max(Math.round((tall.even ? this._band[0] * SUPERSAMPLE : tall.top) + big.originY), 0), height - 1);
                 const bottom = Math.min(Math.max(Math.round((tall.even ? this._band[1] * SUPERSAMPLE : tall.bottom) + big.originY), top + 1), height - 1);
                 const extra = tall.even ? Math.round((this.height - 1) * this.digitHeight * SUPERSAMPLE) : tall.extra;
-                const shares = tall.even ? new Float64Array(bottom - top).fill(1 / (bottom - top)) :
-                    rowShares(alpha, width, top, bottom);
-                // The rows of the waist keep their share of the height; the bowls
-                // above and below grow away from it.
                 const join = joinBand(alpha, width, height);
-                if (join) {
-                    const from = Math.max(join[0] - top - 1, 0), to = Math.min(join[1] - top, shares.length - 1);
-                    let held = 0;
-                    for (let i = from; i <= to; i++) {
-                        held += shares[i];
-                        shares[i] = 0;
-                    }
-                    if (held < 1)
-                        for (let i = 0; i < shares.length; i++)
-                            if (i < from || i > to)
-                                shares[i] /= 1 - held;
+                // Scale the bowls above and below by one factor, with the waist rows
+                // shifted whole, so no row-share ripples or bulge reach their outline.
+                const band = join ? join[1] + 1 - join[0] : 0;
+                const scale = (bottom - top + extra - band) / Math.max(bottom - top - band, 1);
+                const lands = new Float64Array(height + 1);
+                for (let y = 0; y <= height; y++) {
+                    if (!join || y <= join[0])
+                        lands[y] = top + (y - top) * scale;
+                    else if (y <= join[1] + 1)
+                        lands[y] = y + top + (join[0] - top) * scale - join[0];
+                    else
+                        lands[y] = join[1] + 1 + top + (join[0] - top) * scale - join[0] + (y - join[1] - 1) * scale;
                 }
                 await this.pause();
-                const lands = rowLandings(height, top, shares, extra);
                 ({ loops, stretch } = spaceRows(loops, lands));
                 if (join)
-                    joinFinal = [lands[join[0]], lands[Math.min(join[1] + 1, lands.length - 1)]];
+                    joinFinal = [lands[join[0]], lands[Math.min(join[1] + 1, height)]];
                 height += extra;
             }
             else if (!tall.even) {
