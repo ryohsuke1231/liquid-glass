@@ -426,6 +426,7 @@ function pointsAt(loop, indices) {
 // `limit` px between two at least twice as long, which turn by more than
 // CORNER_TURN, are put back to the corner where the long ones' lines cross,
 // when that is about where the short ones are.
+const CORNER_COARSE = 0.6;
 const CORNER_TURN = 0.5;
 // ...and when the long ones' lines cross within that length of them; within CORNER_REACH times it when they
 // turn by more than CORNER_ACUTE, where the lines of a narrow wedge cross a long way past its rounded tip.
@@ -478,7 +479,7 @@ function cornerRuns(loop, limit) {
 // the tips of its narrow wedges.
 function sharpenCorners(loop, kept, limit) {
     const n = loop.length / 2;
-    const coarse = simplifyKeep(loop, TRACE_TOLERANCE);
+    const coarse = simplifyKeep(loop, CORNER_COARSE);
     // The corner that replaces each point of a run.
     const cornerAt = new Map();
     const tips = [];
@@ -670,248 +671,6 @@ export function restroke(loops, pen, stretch, tolerance = TRACE_TOLERANCE, resto
         };
         return moveOutline(points, move);
     }).filter(loop => loop.length);
-}
-
-// A stroke that ends on a short flat (the middle of an 8, where its bowls
-// join) reads as a wall once the glyph is made taller: the outline comes in
-// at an angle from both sides and stops on the flat. The two sides, continued,
-// meet in a point just inside the flat, which is the shape a pen would leave.
-// This replaces each such flat with that point, and each lip with one smooth
-// curve from the point out to the bowl: the restroked bowl and the waist,
-// which keeps the font's shape, do not meet in a line, so their join is redrawn.
-// The edges either side of the flat, fitted between these fractions of the
-// flat's height from it, say which way they run.
-const FLAT_LIP_NEAR = 0.4;
-const FLAT_LIP_FAR = 1.6;
-// The point may lie up to this many times the flat's height inside it.
-const FLAT_END_REACH = 3;
-// A lip's curve ends this many bands (of the waist's rows) beyond the band; the longer it is, the more evenly it turns.
-const LIP_REACH = 2.5;
-// The restroke comes in over this many bands beyond the band's edge; the outline there is not fitted.
-const WAIST_EASE = 0.5;
-// The bowl's direction at the end of a lip's curve is measured over this many px of outline.
-const LIP_SPAN = 8;
-
-function outlineBox(loop) {
-    let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < loop.length; i += 2) {
-        x0 = Math.min(x0, loop[i]);
-        x1 = Math.max(x1, loop[i]);
-        y0 = Math.min(y0, loop[i + 1]);
-        y1 = Math.max(y1, loop[i + 1]);
-    }
-    return [x0, y0, x1, y1];
-}
-
-// The control points of the cubic from `p0` to `p3` that leaves p0 along `u` and arrives at p3 along `w`
-// (a unit vector from p3 back along the curve), nearest to `data` in the least-squares sense.
-function fitCubic(data, p0, p3, u, w) {
-    const m = data.length;
-    const t = new Float64Array(m);
-    let total = 0;
-    const arc = data.map((d, i) => total += Math.hypot(d[0] - (i ? data[i - 1][0] : p0[0]), d[1] - (i ? data[i - 1][1] : p0[1])));
-    total += Math.hypot(p3[0] - data[m - 1][0], p3[1] - data[m - 1][1]);
-    for (let i = 0; i < m; i++)
-        t[i] = arc[i] / total;
-    const third = Math.hypot(p3[0] - p0[0], p3[1] - p0[1]) / 3;
-    let [a, b] = [third, third];
-    const control = () => [[p0[0] + a * u[0], p0[1] + a * u[1]], [p3[0] + b * w[0], p3[1] + b * w[1]]];
-    for (let round = 0; round < 6; round++) {
-        let [c11, c12, c22, x1, x2] = [0, 0, 0, 0, 0];
-        for (let i = 0; i < m; i++) {
-            const [s, r] = [t[i], 1 - t[i]];
-            const [b0, b1, b2, b3] = [r ** 3, 3 * r * r * s, 3 * r * s * s, s ** 3];
-            const [a1x, a1y, a2x, a2y] = [u[0] * b1, u[1] * b1, w[0] * b2, w[1] * b2];
-            const rx = data[i][0] - (p0[0] * (b0 + b1) + p3[0] * (b2 + b3));
-            const ry = data[i][1] - (p0[1] * (b0 + b1) + p3[1] * (b2 + b3));
-            c11 += a1x * a1x + a1y * a1y;
-            c12 += a1x * a2x + a1y * a2y;
-            c22 += a2x * a2x + a2y * a2y;
-            x1 += a1x * rx + a1y * ry;
-            x2 += a2x * rx + a2y * ry;
-        }
-        const det = c11 * c22 - c12 * c12;
-        if (Math.abs(det) < 1e-9)
-            break;
-        [a, b] = [(x1 * c22 - x2 * c12) / det, (c11 * x2 - c12 * x1) / det];
-        // A handle that came out backwards or absurdly long would loop the curve.
-        a = Math.min(Math.max(a, third / 4), third * 4);
-        b = Math.min(Math.max(b, third / 4), third * 4);
-        const [p1, p2] = control();
-        for (let i = 0; i < m; i++) {
-            const [s, r] = [t[i], 1 - t[i]];
-            const at2 = (k) => r ** 3 * p0[k] + 3 * r * r * s * p1[k] + 3 * r * s * s * p2[k] + s ** 3 * p3[k];
-            const d1 = (k) => 3 * (r * r * (p1[k] - p0[k]) + 2 * r * s * (p2[k] - p1[k]) + s * s * (p3[k] - p2[k]));
-            const d2 = (k) => 6 * (r * (p2[k] - 2 * p1[k] + p0[k]) + s * (p3[k] - 2 * p2[k] + p1[k]));
-            const f = (at2(0) - data[i][0]) * d1(0) + (at2(1) - data[i][1]) * d1(1);
-            const df = d1(0) ** 2 + d1(1) ** 2 + (at2(0) - data[i][0]) * d2(0) + (at2(1) - data[i][1]) * d2(1);
-            if (Math.abs(df) > 1e-9)
-                t[i] = Math.min(Math.max(t[i] - f / df, 0), 1);
-        }
-    }
-    return control();
-}
-
-// The curve of the lip that leaves the waist's flat at index `from` of the outline (`at(k)`, `n` points),
-// walking the way `step` says, from `tip` (where the lip's `line`, y = line[0] x + line[1], ends) out to
-// the point `end` where the outline is clean again. It leaves the tip along the line and arrives along the
-// outline's own direction, following the font's points in the band and those far enough beyond it. Null
-// when the outline never gets that far.
-function lipCurve(at, n, from, step, band, tip, line) {
-    const height = band[1] - band[0];
-    const reach = LIP_REACH * height;
-    // Which way the lip goes: up (to smaller y) or down.
-    let up = true;
-    for (let c = 0; c < n; c++) {
-        const dy = at(from + step * c)[1] - tip[1];
-        if (Math.abs(dy) > 2) {
-            up = dy < 0;
-            break;
-        }
-    }
-    const beyond = (py) => up ? band[0] - py : py - band[1];
-    const walk = [];
-    const arc = [];
-    let end = -1;
-    for (let c = 0; c < n / 2; c++) {
-        const p = at(from + step * c);
-        arc.push((arc[c - 1] ?? 0) + (c ? Math.hypot(p[0] - walk[c - 1][0], p[1] - walk[c - 1][1]) : 0));
-        walk.push(p);
-        if (end < 0 && beyond(p[1]) >= reach)
-            end = c;
-        if (end >= 0 && arc[c] - arc[end] >= LIP_SPAN)
-            break;
-    }
-    if (end < 3 || arc[walk.length - 1] - arc[end] < LIP_SPAN)
-        return null;
-    const anchor = walk[end];
-    let before = end;
-    while (before > 0 && arc[end] - arc[before] < LIP_SPAN)
-        before--;
-    const dir = [walk[walk.length - 1][0] - walk[before][0], walk[walk.length - 1][1] - walk[before][1]];
-    const dirLen = Math.hypot(dir[0], dir[1]) || 1;
-    const w = [-dir[0] / dirLen, -dir[1] / dirLen];
-    const lean = Math.hypot(1, line[0]);
-    const along = (anchor[0] - tip[0]) * (1 / lean) + (anchor[1] - tip[1]) * (line[0] / lean) >= 0 ? 1 : -1;
-    const u = [along / lean, along * line[0] / lean];
-    const data = walk.slice(0, end).filter(p => beyond(p[1]) <= 0 || beyond(p[1]) >= WAIST_EASE * height);
-    if (data.length < 4)
-        return null;
-    const [p1, p2] = fitCubic(data, tip, anchor, u, w);
-    const count = Math.max(8, Math.ceil(Math.hypot(anchor[0] - tip[0], anchor[1] - tip[1])));
-    const curve = [];
-    for (let k = 1; k <= count; k++) {
-        const [s, r] = [k / count, 1 - k / count];
-        for (const j of [0, 1])
-            curve.push(r ** 3 * tip[j] + 3 * r * r * s * p1[j] + 3 * r * s * s * p2[j] + s ** 3 * anchor[j]);
-    }
-    return { end: from + step * end, curve };
-}
-
-// One flat end of `loop` in `band` (its rows), on the left side when `side`
-// is 1 and on the right when it is -1, made into a point.
-function sharpenFlatEnd(loop, band, side) {
-    const n = loop.length / 2;
-    if (n < 8)
-        return loop;
-    const [x0, , x1] = outlineBox(loop);
-    const centre = (x0 + x1) / 2;
-    const at = (k) => {
-        const i = ((k % n) + n) % n;
-        return [loop[2 * i], loop[2 * i + 1]];
-    };
-    // The end of the flat: the point nearest the middle of the glyph among
-    // those in the band on this side.
-    let tip = -1;
-    for (let k = 0; k < n; k++) {
-        const [x, y] = at(k);
-        if (y < band[0] || y > band[1] || side * (x - centre) >= 0)
-            continue;
-        if (tip < 0 || side * (x - at(tip)[0]) > 0)
-            tip = k;
-    }
-    if (tip < 0)
-        return loop;
-    const tipX = at(tip)[0];
-    const onFlat = (k) => Math.abs(at(k)[0] - tipX) <= 1 && at(k)[1] >= band[0] - 1 && at(k)[1] <= band[1] + 1;
-    let a = tip, b = tip;
-    while (b - a < 15 && onFlat(a - 1))
-        a--;
-    while (b - a < 15 && onFlat(b + 1))
-        b++;
-    let [top, bottom] = [Infinity, -Infinity];
-    for (let k = a; k <= b; k++) {
-        const y = at(k)[1];
-        top = Math.min(top, y);
-        bottom = Math.max(bottom, y);
-    }
-    const flat = bottom - top;
-    // A flat much taller than the band is a stroke's side, not an end.
-    if (flat < 1 || flat > (band[1] - band[0]) / 2)
-        return loop;
-    const lip = (from, step) => {
-        const xs = [], ys = [];
-        let walked = 0;
-        for (let c = 0, k = from; c < n && walked <= FLAT_LIP_FAR * flat; c++, k += step) {
-            const [x, y] = at(k);
-            walked += Math.hypot(x - at(k + step)[0], y - at(k + step)[1]);
-            if (walked >= FLAT_LIP_NEAR * flat) {
-                xs.push(x);
-                ys.push(y);
-            }
-        }
-        if (xs.length < 3)
-            return null;
-        const midX = xs.reduce((s, v) => s + v, 0) / xs.length;
-        const midY = ys.reduce((s, v) => s + v, 0) / ys.length;
-        let sxx = 0, sxy = 0;
-        for (let i = 0; i < xs.length; i++) {
-            sxx += (xs[i] - midX) ** 2;
-            sxy += (xs[i] - midX) * (ys[i] - midY);
-        }
-        if (sxx < 1e-9)
-            return null;
-        const m = sxy / sxx;
-        return [m, midY - m * midX];
-    };
-    const before = lip(a, -1), after = lip(b, 1);
-    if (!before || !after || Math.abs(before[0] - after[0]) < 0.05)
-        return loop;
-    const x = (after[1] - before[1]) / (before[0] - after[0]);
-    const y = before[0] * x + before[1];
-    const reach = side * (x - tipX);
-    if (reach <= 0.5 || reach > FLAT_END_REACH * flat || side * (x - centre) >= 0)
-        return loop;
-    if (y < band[0] - flat || y > band[1] + flat)
-        return loop;
-    const apex = [x, y];
-    const lipOf = (from, step, line) => lipCurve(at, n, from, step, band, apex, line);
-    const first = lipOf(a - 1, -1, before), second = lipOf(b + 1, 1, after);
-    if (!first || !second)
-        return loop;
-    // From the bowl at one lip's end, round the tip, to the bowl at the other's.
-    const out = [];
-    for (let k = second.end; k <= first.end + n; k++)
-        out.push(...at(k));
-    for (let i = first.curve.length - 4; i >= 0; i -= 2)
-        out.push(first.curve[i], first.curve[i + 1]);
-    out.push(x, y, ...second.curve.slice(0, -2));
-    return out;
-}
-
-// The outlines `loops` with the flat ends of a waist in `band` run together
-// in a curve (see sharpenFlatEnd()).
-function sharpenWaist(loops, band) {
-    let outer = 0, largest = -1;
-    loops.forEach((loop, i) => {
-        const [x0, y0, x1, y1] = outlineBox(loop);
-        const area = (x1 - x0) * (y1 - y0);
-        if (area > largest)
-            [outer, largest] = [i, area];
-    });
-    let loop = sharpenFlatEnd(loops[outer], band, 1);
-    loop = sharpenFlatEnd(loop, band, -1);
-    return loops.map((l, i) => i === outer ? loop : l);
 }
 
 // The outline of a tall glyph keeps the pixel trace's jitter: every point sits a fraction of a px off, so
@@ -1122,6 +881,83 @@ function joinBand(alpha, w, h) {
         bandLast = y;
     }
     return bandFirst < 0 ? null : [bandFirst, bandLast];
+}
+
+// A glyph made taller by spacing out its rows (see spaceRows()) grows more in some rows than in others. The
+// rows of a bar across the middle (the 8's waist) keep their size, with the growth coming in over WAIST_RAMP of
+// the glyph's height beyond them, so the outline turns evenly where it leaves the waist. A long straight
+// stroke at a slant (the 3's diagonal) grows by only SLANT_GROWTH of the rest, since drawing it taller makes it
+// steeper and a sharp angle where it meets another stroke blunt; the curves around it take its share.
+const WAIST_RAMP = 0.2;
+const SLANT_GROWTH = 0.25;
+// A slanted stroke is at least this many pen widths long and between these angles from the horizontal.
+const SLANT_LENGTH = 2.5;
+const SLANT_MIN = 0.35;
+const SLANT_MAX = 1.22;
+
+// How much of the growth row `y` of a glyph takes, 1 for a row with nothing in it that resists.
+function growthOf(loops, height, pen, join, ramp) {
+    const slanted = new Float64Array(height + 1).fill(1);
+    const long = SLANT_LENGTH * pen[0];
+    for (const loop of loops) {
+        const points = pointsAt(loop, simplifyKeep(loop, TRACE_TOLERANCE));
+        const n = points.length / 2;
+        for (let i = 0; i < n; i++) {
+            const j = (i + 1) % n;
+            const [dx, dy] = [points[2 * j] - points[2 * i], points[2 * j + 1] - points[2 * i + 1]];
+            const angle = Math.atan2(Math.abs(dy), Math.abs(dx));
+            if (Math.hypot(dx, dy) < long || angle < SLANT_MIN || angle > SLANT_MAX)
+                continue;
+            const [first, last] = [Math.min(points[2 * i + 1], points[2 * j + 1]), Math.max(points[2 * i + 1], points[2 * j + 1])];
+            for (let y = Math.max(Math.floor(first), 0); y <= Math.min(Math.ceil(last), height); y++)
+                slanted[y] = SLANT_GROWTH;
+        }
+    }
+    // The rows of a stroke all keep the low share, which then eases back to 1 over the next stroke's
+    // thickness, so the stroke itself is not bent where it ends.
+    const radius = Math.max(Math.round(pen[1]), 1);
+    const held = slanted.map((_, y) => {
+        let low = 1;
+        for (let k = Math.max(y - radius, 0); k <= Math.min(y + radius, height); k++)
+            low = Math.min(low, slanted[k]);
+        return low;
+    });
+    for (let pass = 0; pass < 2; pass++) {
+        const before = held.slice();
+        for (let y = 0; y <= height; y++) {
+            let sum = 0;
+            for (let k = y - radius; k <= y + radius; k++)
+                sum += before[Math.min(Math.max(k, 0), height)];
+            held[y] = sum / (2 * radius + 1);
+        }
+    }
+    slanted.set(held);
+    return y => {
+        let waist = 1;
+        if (join) {
+            const away = y < join[0] ? join[0] - y : y > join[1] + 1 ? y - join[1] - 1 : 0;
+            const k = Math.min(away / ramp, 1);
+            waist = k * k * (3 - 2 * k);
+        }
+        return waist * slanted[Math.min(Math.max(Math.floor(y), 0), height)];
+    };
+}
+
+// Where each row boundary of a glyph `height` rows tall lands when rows `top` to `bottom` grow by `extra` in
+// all, row y by its share `grows(y)` of the growth. The outline's flat strokes at the top and the bottom are
+// drawn back in by `thick` over the two together (see restroke()), which the growth makes up for.
+function growLandings(height, top, bottom, extra, thick, grows) {
+    let total = 0;
+    for (let y = top + 1; y <= bottom; y++)
+        total += grows(y - 0.5);
+    const more = extra / Math.max(total - thick, 1);
+    const lands = new Float64Array(height + 1);
+    lands[top] = top - more * grows(top + 0.5) * thick / 2;
+    for (let y = top + 1; y <= height; y++)
+        lands[y] = lands[y - 1] + 1 + more * grows(y - 0.5);
+    for (let y = top - 1; y >= 0; y--)
+        lands[y] = lands[y + 1] - 1 - more * grows(y + 0.5);
+    return lands;
 }
 
 // Follows each edge from row to row, nearest matches first, so strokes that
@@ -1760,10 +1596,10 @@ export class GlyphFields {
         // which leaves a traced outline with corners on them: each is drawn as the
         // font has it and moved to where the even stretch takes its middle.
         const dots = ch === ':' && !!tall?.even;
-        // An 8 keeps its waist when made taller, so it is spaced as rows from the
-        // unstretched glyph, even in the evenly stretched style.
-        const joinGlyph = ch === '8' && !!tall && !dots;
-        const big = await rasterize(this._face, ch, SUPERSAMPLE, this.stretch, tall?.even && !dots && !joinGlyph ? tall : null, this.range * SUPERSAMPLE, this.cancellable, ch === ':');
+        // Digits are spaced out as rows of the glyph as it is, so the rows that resist (an 8's waist, a 3's
+        // diagonal) can grow less; only the upright style spaces the rest by its own rows.
+        const rowGlyph = !!tall && !dots && (tall.even || ch === '8');
+        const big = await rasterize(this._face, ch, SUPERSAMPLE, this.stretch, null, this.range * SUPERSAMPLE, this.cancellable, ch === ':');
         const { width } = big;
         let { alpha, height, originY } = big;
         if (dots) {
@@ -1775,30 +1611,22 @@ export class GlyphFields {
             await this.pause();
             let loops = traceOutlines(alpha, width, height);
             let stretch = () => tall.even ? tall.scale : 1;
-            let joinFinal = null;
-            if (joinGlyph) {
+            let join = null;
+            if (rowGlyph) {
                 const top = Math.min(Math.max(Math.round((tall.even ? this._band[0] * SUPERSAMPLE : tall.top) + big.originY), 0), height - 1);
                 const bottom = Math.min(Math.max(Math.round((tall.even ? this._band[1] * SUPERSAMPLE : tall.bottom) + big.originY), top + 1), height - 1);
                 const extra = tall.even ? Math.round((this.height - 1) * this.digitHeight * SUPERSAMPLE) : tall.extra;
-                const join = joinBand(alpha, width, height);
-                // Scale the bowls above and below by one factor, with the waist rows
-                // shifted whole, so no row-share ripples or bulge reach their outline.
-                const band = join ? join[1] + 1 - join[0] : 0;
-                const scale = (bottom - top + extra - band) / Math.max(bottom - top - band, 1);
-                const lands = new Float64Array(height + 1);
-                for (let y = 0; y <= height; y++) {
-                    if (!join || y <= join[0])
-                        lands[y] = top + (y - top) * scale;
-                    else if (y <= join[1] + 1)
-                        lands[y] = y + top + (join[0] - top) * scale - join[0];
-                    else
-                        lands[y] = join[1] + 1 + top + (join[0] - top) * scale - join[0] + (y - join[1] - 1) * scale;
-                }
+                if (ch === '8')
+                    join = joinBand(alpha, width, height);
+                const grows = growthOf(loops, height, tall.pen, join, Math.max(WAIST_RAMP * (bottom - top), 1));
+                const thick = tall.even ? Math.min(tall.pen[1], this.digitHeight * SUPERSAMPLE / 3) : 0;
+                const lands = growLandings(height, top, bottom, extra, thick, grows);
                 await this.pause();
                 ({ loops, stretch } = spaceRows(loops, lands));
-                if (join)
-                    joinFinal = [lands[join[0]], lands[Math.min(join[1] + 1, height)]];
-                height += extra;
+                height = Math.ceil(lands[height]);
+                // The line is laid out for glyphs drawn evenly stretched, whose top lands where this one's pen puts it.
+                if (t.even)
+                    originY += (this._band[0] - tallY(t, this._band[0])) * SUPERSAMPLE;
             }
             else if (!tall.even) {
                 const top = Math.min(Math.max(Math.round(tall.top + big.originY), 0), height - 1);
@@ -1809,21 +1637,8 @@ export class GlyphFields {
                 height += tall.extra;
             }
             await this.pause();
-            // The waist keeps the font's own shape and is not restroked; beyond it the restroke comes in gradually,
-            // since a step at the band's edge makes the outline there jump.
-            if (joinFinal) {
-                const band = joinFinal;
-                const base = stretch;
-                const ease = WAIST_EASE * (band[1] - band[0]);
-                stretch = (y, ny, depth) => {
-                    const k = Math.min(Math.max(band[0] - y, y - band[1], 0) / ease, 1);
-                    return k > 0 ? 1 + (base(y, ny, depth) - 1) * k * k * (3 - 2 * k) : 1;
-                };
-            }
-            loops = restroke(loops, tall.pen, stretch, TALL_TOLERANCE, !joinGlyph);
+            loops = restroke(loops, tall.pen, stretch, TALL_TOLERANCE, !join);
             await this.pause();
-            if (joinFinal)
-                loops = sharpenWaist(loops, joinFinal);
             loops = loops.map(fairOutline);
             alpha = fillOutlines(loops, width, height);
         }
