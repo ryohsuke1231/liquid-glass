@@ -654,13 +654,13 @@ export function fillOutlines(loops, w, h) {
  * pulled back to the thickness a pen `pen` px across (upright strokes) and
  * tall (flat strokes) draws it at that angle.
  */
-export function restroke(loops, pen, stretch, tolerance = TRACE_TOLERANCE, restoreCorners = true) {
+export function restroke(loops, pen, stretch, tolerance = TRACE_TOLERANCE) {
     const [across, tall] = pen;
     const corner = CORNER_SIZE * Math.min(across, tall);
     const reach = TIP_REACH * Math.min(across, tall);
     return loops.map(loop => {
         const kept = simplifyKeep(loop, tolerance);
-        const { points, tips } = restoreCorners ? sharpenCorners(loop, kept, corner) : { points: pointsAt(loop, kept), tips: [] };
+        const { points, tips } = sharpenCorners(loop, kept, corner);
         // The strokes that meet at a wedge's tip are moved less the nearer they are to it, so the tip stays
         // where the font has it, as far from the stroke's outer edge, instead of closing in on it.
         const move = (nx, ny, x, y) => {
@@ -847,117 +847,6 @@ function rowEdges(alpha, w, y) {
 function medianStroke(longest) {
     const stroked = Array.from(longest).filter(v => v > 0).sort((a, b) => a - b);
     return stroked.length ? stroked[stroked.length >> 1] : 1;
-}
-
-// The rows of a bar across the middle third of a glyph (the 8's waist),
-// which must keep their shape when the glyph is made taller. Returns the
-// first and last of them, or null when there is no such bar.
-function joinBand(alpha, w, h) {
-    const longest = new Float64Array(h);
-    let first = h, last = -1;
-    for (let y = 0; y < h; y++) {
-        let run = 0;
-        for (let x = 0; x < w; x++) {
-            const a = alpha[y * w + x];
-            run = a >= 128 ? run + 1 : 0;
-            if (run > longest[y])
-                longest[y] = run;
-            if (a > 0 && first === h)
-                first = y;
-            if (a > 0)
-                last = y;
-        }
-    }
-    if (last < 0)
-        return null;
-    const stroke = medianStroke(longest);
-    const from = first + (last - first) / 3, to = last - (last - first) / 3;
-    let bandFirst = -1, bandLast = -1;
-    for (let y = Math.ceil(from); y <= Math.floor(to); y++) {
-        if (longest[y] <= BAR_START * stroke)
-            continue;
-        if (bandFirst < 0)
-            bandFirst = y;
-        bandLast = y;
-    }
-    return bandFirst < 0 ? null : [bandFirst, bandLast];
-}
-
-// A glyph made taller by spacing out its rows (see spaceRows()) grows more in some rows than in others. The
-// rows of a bar across the middle (the 8's waist) keep their size, with the growth coming in over WAIST_RAMP of
-// the glyph's height beyond them, so the outline turns evenly where it leaves the waist. A long straight
-// stroke at a slant (the 3's diagonal) grows by only SLANT_GROWTH of the rest, since drawing it taller makes it
-// steeper and a sharp angle where it meets another stroke blunt; the curves around it take its share.
-const WAIST_RAMP = 0.2;
-const SLANT_GROWTH = 0.25;
-// A slanted stroke is at least this many pen widths long and between these angles from the horizontal.
-const SLANT_LENGTH = 2.5;
-const SLANT_MIN = 0.35;
-const SLANT_MAX = 1.22;
-
-// How much of the growth row `y` of a glyph takes, 1 for a row with nothing in it that resists.
-function growthOf(loops, height, pen, join, ramp) {
-    const slanted = new Float64Array(height + 1).fill(1);
-    const long = SLANT_LENGTH * pen[0];
-    for (const loop of loops) {
-        const points = pointsAt(loop, simplifyKeep(loop, TRACE_TOLERANCE));
-        const n = points.length / 2;
-        for (let i = 0; i < n; i++) {
-            const j = (i + 1) % n;
-            const [dx, dy] = [points[2 * j] - points[2 * i], points[2 * j + 1] - points[2 * i + 1]];
-            const angle = Math.atan2(Math.abs(dy), Math.abs(dx));
-            if (Math.hypot(dx, dy) < long || angle < SLANT_MIN || angle > SLANT_MAX)
-                continue;
-            const [first, last] = [Math.min(points[2 * i + 1], points[2 * j + 1]), Math.max(points[2 * i + 1], points[2 * j + 1])];
-            for (let y = Math.max(Math.floor(first), 0); y <= Math.min(Math.ceil(last), height); y++)
-                slanted[y] = SLANT_GROWTH;
-        }
-    }
-    // The rows of a stroke all keep the low share, which then eases back to 1 over the next stroke's
-    // thickness, so the stroke itself is not bent where it ends.
-    const radius = Math.max(Math.round(pen[1]), 1);
-    const held = slanted.map((_, y) => {
-        let low = 1;
-        for (let k = Math.max(y - radius, 0); k <= Math.min(y + radius, height); k++)
-            low = Math.min(low, slanted[k]);
-        return low;
-    });
-    for (let pass = 0; pass < 2; pass++) {
-        const before = held.slice();
-        for (let y = 0; y <= height; y++) {
-            let sum = 0;
-            for (let k = y - radius; k <= y + radius; k++)
-                sum += before[Math.min(Math.max(k, 0), height)];
-            held[y] = sum / (2 * radius + 1);
-        }
-    }
-    slanted.set(held);
-    return y => {
-        let waist = 1;
-        if (join) {
-            const away = y < join[0] ? join[0] - y : y > join[1] + 1 ? y - join[1] - 1 : 0;
-            const k = Math.min(away / ramp, 1);
-            waist = k * k * (3 - 2 * k);
-        }
-        return waist * slanted[Math.min(Math.max(Math.floor(y), 0), height)];
-    };
-}
-
-// Where each row boundary of a glyph `height` rows tall lands when rows `top` to `bottom` grow by `extra` in
-// all, row y by its share `grows(y)` of the growth. The outline's flat strokes at the top and the bottom are
-// drawn back in by `thick` over the two together (see restroke()), which the growth makes up for.
-function growLandings(height, top, bottom, extra, thick, grows) {
-    let total = 0;
-    for (let y = top + 1; y <= bottom; y++)
-        total += grows(y - 0.5);
-    const more = extra / Math.max(total - thick, 1);
-    const lands = new Float64Array(height + 1);
-    lands[top] = top - more * grows(top + 0.5) * thick / 2;
-    for (let y = top + 1; y <= height; y++)
-        lands[y] = lands[y - 1] + 1 + more * grows(y - 0.5);
-    for (let y = top - 1; y >= 0; y--)
-        lands[y] = lands[y + 1] - 1 - more * grows(y + 0.5);
-    return lands;
 }
 
 // Follows each edge from row to row, nearest matches first, so strokes that
@@ -1543,10 +1432,9 @@ export class GlyphFields {
         });
     }
 
-    // How the glyphs are made taller, in px at the font's size. Evenly, each
-    // end of the digits loses half of what the stretch added to a flat stroke,
-    // so they are stretched that much more, about the middle of their top
-    // stroke: their outline then spans `height` times the digits' height.
+    // How the glyphs are made taller, in px at the font's size. Evenly, a glyph is drawn `height` times as
+    // tall about the top of the digits, with nothing else done to it; the upright style spaces the rows
+    // of the digits that have upright strokes, and an 8 is drawn evenly in either style.
     _tallness() {
         if (this._tall)
             return this._tall;
@@ -1555,12 +1443,11 @@ export class GlyphFields {
         this._tall = (async () => {
             const pen = await this._pen('0123456789');
             const h = this.digitHeight;
-            const [top, baseline] = this._band;
-            const flat = Math.min(pen[1], h / 3);
-            const even = { even: true, scale: (this.height * h - flat) / (h - flat), center: top + flat / 2, pen };
+            const [top] = this._band;
+            const even = { even: true, scale: this.height, center: top, pen };
             const digits = this.style === 'upright'
-                ? { even: false, top, bottom: baseline, extra: Math.round((this.height - 1) * h), pen } : even;
-            return { digits, colon: even };
+                ? { even: false, top, bottom: this._band[1], extra: Math.round((this.height - 1) * h), pen } : even;
+            return { digits, colon: even, plain: even };
         })();
         // Measured again next time when it failed.
         this._tall.catch(() => {
@@ -1590,16 +1477,13 @@ export class GlyphFields {
 
     async _buildGlyph(ch) {
         const both = await this._tallness();
-        const t = both && (ch === ':' ? both.colon : both.digits);
+        const t = both && (ch === ':' ? both.colon : ch === '8' ? both.plain : both.digits);
         const tall = t && scaledTall(t, SUPERSAMPLE, t.pen);
         // The colon's dots are not stretched and drawn back to a dot's thickness,
         // which leaves a traced outline with corners on them: each is drawn as the
         // font has it and moved to where the even stretch takes its middle.
         const dots = ch === ':' && !!tall?.even;
-        // Digits are spaced out as rows of the glyph as it is, so the rows that resist (an 8's waist, a 3's
-        // diagonal) can grow less; only the upright style spaces the rest by its own rows.
-        const rowGlyph = !!tall && !dots && (tall.even || ch === '8');
-        const big = await rasterize(this._face, ch, SUPERSAMPLE, this.stretch, null, this.range * SUPERSAMPLE, this.cancellable, ch === ':');
+        const big = await rasterize(this._face, ch, SUPERSAMPLE, this.stretch, tall?.even && !dots ? tall : null, this.range * SUPERSAMPLE, this.cancellable, ch === ':');
         const { width } = big;
         let { alpha, height, originY } = big;
         if (dots) {
@@ -1607,37 +1491,16 @@ export class GlyphFields {
             ({ alpha, height } = moved);
             originY += moved.above;
         }
-        else if (tall) {
+        else if (tall && !tall.even) {
             await this.pause();
-            let loops = traceOutlines(alpha, width, height);
-            let stretch = () => tall.even ? tall.scale : 1;
-            let join = null;
-            if (rowGlyph) {
-                const top = Math.min(Math.max(Math.round((tall.even ? this._band[0] * SUPERSAMPLE : tall.top) + big.originY), 0), height - 1);
-                const bottom = Math.min(Math.max(Math.round((tall.even ? this._band[1] * SUPERSAMPLE : tall.bottom) + big.originY), top + 1), height - 1);
-                const extra = tall.even ? Math.round((this.height - 1) * this.digitHeight * SUPERSAMPLE) : tall.extra;
-                if (ch === '8')
-                    join = joinBand(alpha, width, height);
-                const grows = growthOf(loops, height, tall.pen, join, Math.max(WAIST_RAMP * (bottom - top), 1));
-                const thick = tall.even ? Math.min(tall.pen[1], this.digitHeight * SUPERSAMPLE / 3) : 0;
-                const lands = growLandings(height, top, bottom, extra, thick, grows);
-                await this.pause();
-                ({ loops, stretch } = spaceRows(loops, lands));
-                height = Math.ceil(lands[height]);
-                // The line is laid out for glyphs drawn evenly stretched, whose top lands where this one's pen puts it.
-                if (t.even)
-                    originY += (this._band[0] - tallY(t, this._band[0])) * SUPERSAMPLE;
-            }
-            else if (!tall.even) {
-                const top = Math.min(Math.max(Math.round(tall.top + big.originY), 0), height - 1);
-                const bottom = Math.min(Math.max(Math.round(tall.bottom + big.originY), top + 1), height - 1);
-                await this.pause();
-                const lands = rowLandings(height, top, rowShares(alpha, width, top, bottom), tall.extra);
-                ({ loops, stretch } = spaceRows(loops, lands));
-                height += tall.extra;
-            }
+            const top = Math.min(Math.max(Math.round(tall.top + big.originY), 0), height - 1);
+            const bottom = Math.min(Math.max(Math.round(tall.bottom + big.originY), top + 1), height - 1);
+            const lands = rowLandings(height, top, rowShares(alpha, width, top, bottom), tall.extra);
             await this.pause();
-            loops = restroke(loops, tall.pen, stretch, TALL_TOLERANCE, !join);
+            let { loops, stretch } = spaceRows(traceOutlines(alpha, width, height).map(fairOutline), lands);
+            height += tall.extra;
+            await this.pause();
+            loops = restroke(loops, tall.pen, stretch, TALL_TOLERANCE);
             await this.pause();
             loops = loops.map(fairOutline);
             alpha = fillOutlines(loops, width, height);
