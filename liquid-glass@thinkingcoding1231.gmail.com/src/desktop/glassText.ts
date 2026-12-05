@@ -418,10 +418,12 @@ const CORNER_TURN = 0.5;
 // turn by more than CORNER_ACUTE, where the lines of a narrow wedge cross a long way past its rounded tip.
 const CORNER_ACUTE = 2.3;
 const CORNER_REACH = 3;
+// A narrow wedge's strokes are moved in full this many pen widths from its tip, and not at all at the tip.
+const TIP_REACH = 2;
 
 // The runs of `loop` (see above) and the corner each is put back to, by the index its first point has.
-function cornerRuns(loop: number[], limit: number): Map<number, { end: number, at: [number, number] }> {
-  const corners = new Map<number, { end: number, at: [number, number] }>();
+function cornerRuns(loop: number[], limit: number): Map<number, { end: number, at: [number, number], acute: boolean }> {
+  const corners = new Map<number, { end: number, at: [number, number], acute: boolean }>();
   const n = loop.length / 2;
   if (n < 4) return corners;
   const pt = (k: number): [number, number] => [loop[2 * ((k % n + n) % n)], loop[2 * ((k % n + n) % n) + 1]];
@@ -444,7 +446,9 @@ function cornerRuns(loop: number[], limit: number): Map<number, { end: number, a
       if (turn >= CORNER_TURN) {
         const t = ((b0[0] - a1[0]) * vy - (b0[1] - a1[1]) * vx) / det;
         const at: [number, number] = [a1[0] + ux * t, a1[1] + uy * t];
-        if (Math.hypot(at[0] - (a1[0] + b0[0]) / 2, at[1] - (a1[1] + b0[1]) / 2) <= (turn >= CORNER_ACUTE ? CORNER_REACH : 1) * run) corners.set(k % n, { end: m % n, at });
+        if (Math.hypot(at[0] - (a1[0] + b0[0]) / 2, at[1] - (a1[1] + b0[1]) / 2) <= (turn >= CORNER_ACUTE ? CORNER_REACH : 1) * run) {
+          corners.set(k % n, { end: m % n, at, acute: turn >= CORNER_ACUTE });
+        }
       }
     }
     k = next;
@@ -452,27 +456,30 @@ function cornerRuns(loop: number[], limit: number): Map<number, { end: number, a
   return corners;
 }
 
-// The points of `loop` at the indices `kept`, with the corners found on its coarse outline put back.
-function sharpenCorners(loop: number[], kept: number[], limit: number): number[] {
+// The points of `loop` at the indices `kept`, with the corners found on its coarse outline put back, and
+// the tips of its narrow wedges.
+function sharpenCorners(loop: number[], kept: number[], limit: number): { points: number[], tips: [number, number][] } {
   const n = loop.length / 2;
   const coarse = simplifyKeep(loop, TRACE_TOLERANCE);
   // The corner that replaces each point of a run.
   const cornerAt = new Map<number, [number, number]>();
-  for (const [k, { end, at }] of cornerRuns(pointsAt(loop, coarse), limit)) {
+  const tips: [number, number][] = [];
+  for (const [k, { end, at, acute }] of cornerRuns(pointsAt(loop, coarse), limit)) {
+    if (acute) tips.push(at);
     for (let i = coarse[k]; ; i = (i + 1) % n) {
       cornerAt.set(i, at);
       if (i === coarse[end]) break;
     }
   }
-  const out: number[] = [];
+  const points: number[] = [];
   const placed = new Set<[number, number]>();
   for (const i of kept) {
     const corner = cornerAt.get(i);
-    if (!corner) out.push(loop[2 * i], loop[2 * i + 1]);
-    else if (!placed.has(corner)) out.push(...corner);
+    if (!corner) points.push(loop[2 * i], loop[2 * i + 1]);
+    else if (!placed.has(corner)) points.push(...corner);
     if (corner) placed.add(corner);
   }
-  return out;
+  return { points, tips };
 }
 
 /**
@@ -623,14 +630,20 @@ export type StrokeStretch = (y: number, ny: number, depth: number) => number;
 export function restroke(loops: number[][], pen: [number, number], stretch: StrokeStretch,
   tolerance = TRACE_TOLERANCE, restoreCorners = true): number[][] {
   const [across, tall] = pen;
-  const move = (nx: number, ny: number, _x: number, y: number) => {
-    const width = Math.hypot(across * nx, tall * ny);
-    return (Math.hypot(across * nx, stretch(y, ny, width) * tall * ny) - width) / 2;
-  };
   const corner = CORNER_SIZE * Math.min(across, tall);
+  const reach = TIP_REACH * Math.min(across, tall);
   return loops.map(loop => {
     const kept = simplifyKeep(loop, tolerance);
-    return moveOutline(restoreCorners ? sharpenCorners(loop, kept, corner) : pointsAt(loop, kept), move);
+    const { points, tips } = restoreCorners ? sharpenCorners(loop, kept, corner) : { points: pointsAt(loop, kept), tips: [] };
+    // The strokes that meet at a wedge's tip are moved less the nearer they are to it, so the tip stays
+    // where the font has it, as far from the stroke's outer edge, instead of closing in on it.
+    const move = (nx: number, ny: number, x: number, y: number) => {
+      const width = Math.hypot(across * nx, tall * ny);
+      const full = (Math.hypot(across * nx, stretch(y, ny, width) * tall * ny) - width) / 2;
+      const near = Math.min(...tips.map(([tx, ty]) => Math.hypot(x - tx, y - ty)), reach) / reach;
+      return full * near * near * (3 - 2 * near);
+    };
+    return moveOutline(points, move);
   }).filter(loop => loop.length);
 }
 
@@ -648,8 +661,8 @@ const FLAT_LIP_NEAR = 0.4;
 const FLAT_LIP_FAR = 1.6;
 // The point may lie up to this many times the flat's height inside it.
 const FLAT_END_REACH = 3;
-// A lip's curve ends this many bands (of the waist's rows) beyond the band, where the bowl is clean again.
-const LIP_REACH = 1;
+// A lip's curve ends this many bands (of the waist's rows) beyond the band; the longer it is, the more evenly it turns.
+const LIP_REACH = 2.5;
 // The restroke comes in over this many bands beyond the band's edge; the outline there is not fitted.
 const WAIST_EASE = 0.5;
 // The bowl's direction at the end of a lip's curve is measured over this many px of outline.
