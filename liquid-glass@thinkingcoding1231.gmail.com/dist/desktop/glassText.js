@@ -237,7 +237,7 @@ const TRACE_TOLERANCE = 0.2;
 // A tall glyph's outline is seen through the glass, where its facets show, so it keeps more points.
 const TALL_TOLERANCE = 0.02;
 // Corners rounded off by less than this many strokes are made sharp (see sharpenCorners()).
-const CORNER_SIZE = 0.3;
+const CORNER_SIZE = 0.5;
 // A corner whose moved lines meet further out than this many times the move
 // is too sharp to keep; it is cut off between them instead.
 const MITER_LIMIT = 6;
@@ -373,9 +373,9 @@ export function traceOutlines(alpha, w, h) {
     return loops;
 }
 
-// Keeps the points of a closed loop that it cannot do without to stay
+// The indices of the points of a closed loop that it cannot do without to stay
 // within `tolerance` px (Douglas-Peucker).
-function simplify(loop, tolerance) {
+function simplifyKeep(loop, tolerance) {
     const n = loop.length / 2;
     const far = (from) => {
         let best = from, bestD = -1;
@@ -409,11 +409,15 @@ function simplify(loop, tolerance) {
         keep[worst] = 1;
         stack.push([i, worst], [worst, j]);
     }
-    const out = [];
+    const kept = [];
     for (let i = 0; i < n; i++)
         if (keep[i])
-            out.push(loop[2 * i], loop[2 * i + 1]);
-    return out;
+            kept.push(i);
+    return kept;
+}
+
+function pointsAt(loop, indices) {
+    return indices.flatMap(i => [loop[2 * i], loop[2 * i + 1]]);
 }
 
 // A corner that is rounded off a little (by the font, or by anti-aliasing)
@@ -423,11 +427,17 @@ function simplify(loop, tolerance) {
 // CORNER_TURN, are put back to the corner where the long ones' lines cross,
 // when that is about where the short ones are.
 const CORNER_TURN = 0.5;
+// ...and when the long ones' lines cross within that length of them; within CORNER_REACH times it when they
+// turn by more than CORNER_ACUTE, where the lines of a narrow wedge cross a long way past its rounded tip.
+const CORNER_ACUTE = 2.3;
+const CORNER_REACH = 3;
 
-function sharpenCorners(loop, limit) {
+// The runs of `loop` (see above) and the corner each is put back to, by the index its first point has.
+function cornerRuns(loop, limit) {
+    const corners = new Map();
     const n = loop.length / 2;
     if (n < 4)
-        return loop;
+        return corners;
     const pt = (k) => [loop[2 * ((k % n + n) % n)], loop[2 * ((k % n + n) % n) + 1]];
     const lengths = Array.from({ length: n }, (_, k) => Math.hypot(pt(k + 1)[0] - pt(k)[0], pt(k + 1)[1] - pt(k)[1]));
     const long = (k) => lengths[(k % n + n) % n] >= limit;
@@ -435,9 +445,7 @@ function sharpenCorners(loop, limit) {
     while (first < n && !long(first))
         first++;
     if (first === n)
-        return loop;
-    // The corner that replaces vertices k..m + 1, by k.
-    const corners = new Map();
+        return corners;
     for (let k = first + 1; k < first + n; k++) {
         if (long(k))
             continue;
@@ -454,26 +462,38 @@ function sharpenCorners(loop, limit) {
             if (turn >= CORNER_TURN) {
                 const t = ((b0[0] - a1[0]) * vy - (b0[1] - a1[1]) * vx) / det;
                 const at = [a1[0] + ux * t, a1[1] + uy * t];
-                if (Math.hypot(at[0] - (a1[0] + b0[0]) / 2, at[1] - (a1[1] + b0[1]) / 2) <= run)
+                if (Math.hypot(at[0] - (a1[0] + b0[0]) / 2, at[1] - (a1[1] + b0[1]) / 2) <= (turn >= CORNER_ACUTE ? CORNER_REACH : 1) * run)
                     corners.set(k % n, { end: m % n, at });
             }
         }
         k = next;
     }
-    if (!corners.size)
-        return loop;
-    const out = [];
-    for (let i = 0, k = first; i < n; i++, k = (k + 1) % n) {
-        const corner = corners.get(k);
-        if (!corner) {
-            out.push(...pt(k));
-            continue;
+    return corners;
+}
+
+// The points of `loop` at the indices `kept`, with the corners found on its coarse outline put back.
+function sharpenCorners(loop, kept, limit) {
+    const n = loop.length / 2;
+    const coarse = simplifyKeep(loop, TRACE_TOLERANCE);
+    // The corner that replaces each point of a run.
+    const cornerAt = new Map();
+    for (const [k, { end, at }] of cornerRuns(pointsAt(loop, coarse), limit)) {
+        for (let i = coarse[k];; i = (i + 1) % n) {
+            cornerAt.set(i, at);
+            if (i === coarse[end])
+                break;
         }
-        out.push(...corner.at);
-        // Vertices k + 1 to the end of the run go with it.
-        const skip = (corner.end - k + n) % n;
-        i += skip;
-        k = (k + skip) % n;
+    }
+    const out = [];
+    const placed = new Set();
+    for (const i of kept) {
+        const corner = cornerAt.get(i);
+        if (!corner)
+            out.push(loop[2 * i], loop[2 * i + 1]);
+        else if (!placed.has(corner))
+            out.push(...corner);
+        if (corner)
+            placed.add(corner);
     }
     return out;
 }
@@ -634,8 +654,8 @@ export function restroke(loops, pen, stretch, tolerance = TRACE_TOLERANCE, resto
     };
     const corner = CORNER_SIZE * Math.min(across, tall);
     return loops.map(loop => {
-        const simple = simplify(loop, tolerance);
-        return moveOutline(restoreCorners ? sharpenCorners(simple, corner) : simple, move);
+        const kept = simplifyKeep(loop, tolerance);
+        return moveOutline(restoreCorners ? sharpenCorners(loop, kept, corner) : pointsAt(loop, kept), move);
     }).filter(loop => loop.length);
 }
 
@@ -879,6 +899,108 @@ function sharpenWaist(loops, band) {
     let loop = sharpenFlatEnd(loops[outer], band, 1);
     loop = sharpenFlatEnd(loop, band, -1);
     return loops.map((l, i) => i === outer ? loop : l);
+}
+
+// The outline of a tall glyph keeps the pixel trace's jitter: every point sits a fraction of a px off, so
+// the direction changes by 10 to 20 degrees from one point to the next and the glass shows it as a rough
+// edge. Between its real corners (turning by FAIR_TURN within FAIR_WINDOW px of outline) the outline is
+// resampled every FAIR_STEP px and averaged with its neighbours; the corners stay where they are.
+const FAIR_STEP = 1;
+const FAIR_WINDOW = 2;
+const FAIR_TURN = 0.7;
+const FAIR_PASSES = 4;
+
+function fairOutline(loop) {
+    const n = loop.length / 2;
+    if (n < 8)
+        return loop;
+    const px = (i) => loop[2 * ((i % n + n) % n)];
+    const py = (i) => loop[2 * ((i % n + n) % n) + 1];
+    const turn = new Float64Array(n);
+    const len = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+        const [ax, ay, bx, by] = [px(i) - px(i - 1), py(i) - py(i - 1), px(i + 1) - px(i), py(i + 1) - py(i)];
+        turn[i] = Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
+        len[i] = Math.hypot(bx, by);
+    }
+    // A corner is the point of greatest turn in a stretch where the outline turns by FAIR_TURN within
+    // FAIR_WINDOW px; jitter turns back and forth and cancels out.
+    const net = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+        let sum = turn[i];
+        for (const step of [1, -1]) {
+            let arc = 0;
+            for (let k = 1; k < n && arc < FAIR_WINDOW; k++) {
+                const j = ((i + step * k) % n + n) % n;
+                arc += step > 0 ? len[((j - 1) % n + n) % n] : len[j];
+                sum += turn[j];
+            }
+        }
+        net[i] = sum;
+    }
+    const corner = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+        if (Math.abs(net[i]) < FAIR_TURN)
+            continue;
+        let peak = true;
+        for (let k = -3; k <= 3 && peak; k++) {
+            const j = ((i + k) % n + n) % n;
+            if (j !== i && Math.abs(turn[j]) * (net[j] * net[i] > 0 ? 1 : 0) > Math.abs(turn[i]))
+                peak = false;
+        }
+        if (peak)
+            corner[i] = 1;
+    }
+    const corners = [];
+    for (let i = 0; i < n; i++)
+        if (corner[i])
+            corners.push(i);
+    if (!corners.length)
+        return fairRun(loop, 0, n, true);
+    const out = [];
+    for (let c = 0; c < corners.length; c++) {
+        const from = corners[c];
+        const to = corners[(c + 1) % corners.length] + (c + 1 === corners.length ? n : 0);
+        out.push(...fairRun(loop, from, to, false));
+    }
+    return out;
+}
+
+// The points from index `from` to `to` (past the end wraps) of `loop`, resampled and averaged, the first
+// kept and the last left to the next run; all of a closed loop with no corner at all.
+function fairRun(loop, from, to, closed) {
+    const n = loop.length / 2;
+    const pts = [];
+    for (let i = from; i <= to; i++)
+        pts.push([loop[2 * (i % n)], loop[2 * (i % n) + 1]]);
+    if (closed)
+        pts.push(pts[0]);
+    const arc = [0];
+    for (let i = 1; i < pts.length; i++)
+        arc.push(arc[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    const total = arc[arc.length - 1];
+    const count = Math.max(Math.round(total / FAIR_STEP), 1);
+    const xs = new Float64Array(count + 1), ys = new Float64Array(count + 1);
+    for (let k = 0, j = 1; k <= count; k++) {
+        const at = total * k / count;
+        while (j < pts.length - 1 && arc[j] < at)
+            j++;
+        const t = arc[j] > arc[j - 1] ? (at - arc[j - 1]) / (arc[j] - arc[j - 1]) : 0;
+        xs[k] = pts[j - 1][0] + (pts[j][0] - pts[j - 1][0]) * t;
+        ys[k] = pts[j - 1][1] + (pts[j][1] - pts[j - 1][1]) * t;
+    }
+    for (let pass = 0; pass < FAIR_PASSES; pass++) {
+        const [x0, y0] = [xs.slice(), ys.slice()];
+        for (let k = closed ? 0 : 1; k < count; k++) {
+            const [a, b] = closed ? [(k + count - 1) % count, (k + 1) % count] : [k - 1, k + 1];
+            xs[k] = (x0[a] + 2 * x0[k] + x0[b]) / 4;
+            ys[k] = (y0[a] + 2 * y0[k] + y0[b]) / 4;
+        }
+    }
+    const out = [];
+    for (let k = 0; k < count; k++)
+        out.push(xs[k], ys[k]);
+    return out;
 }
 
 /** Coverage `alpha` (`w` x `h`) of a glyph drawn `stretch` times as tall, its strokes as thick as `pen` draws them. */
@@ -1445,11 +1567,11 @@ function scaledTall(tall, k, pen) {
         : { ...tall, top: tall.top * k, bottom: tall.bottom * k, extra: tall.extra * k, pen: scaledPen };
 }
 
-// Draws `text` at `scale` times the size, stretched `stretch` times as wide
+// Draws `text` at `scale` times the size, stretched `stretch` times as wide (unless `keepShape`)
 // and, made evenly taller by `tall` (in px at that scale), into a temporary
 // PNG and reads its coverage back, with `margin` px of room around it. The
 // coverage is in whole blocks of SUPERSAMPLE.
-async function rasterize(face, text, scale, stretch, tall, margin, cancellable) {
+async function rasterize(face, text, scale, stretch, tall, margin, cancellable, keepShape = false) {
     const b = face.bounds(text, scale);
     const x0 = Math.floor(b.x0 * stretch) - margin;
     const y0 = Math.floor(tallY(tall, b.y0)) - margin;
@@ -1468,6 +1590,10 @@ async function rasterize(face, text, scale, stretch, tall, margin, cancellable) 
         cr.translate(0, tall.center);
         cr.scale(stretch, tall.scale);
         cr.translate(0, -tall.center);
+    }
+    else if (keepShape) {
+        // The ink is not widened, only moved to where the middle of the widened text would put it.
+        cr.translate((stretch - 1) * (b.x0 + b.x1) / 2, 0);
     }
     else {
         cr.scale(stretch, 1);
@@ -1624,7 +1750,7 @@ export class GlyphFields {
         // An 8 keeps its waist when made taller, so it is spaced as rows from the
         // unstretched glyph, even in the evenly stretched style.
         const joinGlyph = ch === '8' && !!tall && !dots;
-        const big = await rasterize(this._face, ch, SUPERSAMPLE, this.stretch, tall?.even && !dots && !joinGlyph ? tall : null, this.range * SUPERSAMPLE, this.cancellable);
+        const big = await rasterize(this._face, ch, SUPERSAMPLE, this.stretch, tall?.even && !dots && !joinGlyph ? tall : null, this.range * SUPERSAMPLE, this.cancellable, ch === ':');
         const { width } = big;
         let { alpha, height, originY } = big;
         if (dots) {
@@ -1685,6 +1811,7 @@ export class GlyphFields {
             await this.pause();
             if (joinFinal)
                 loops = sharpenWaist(loops, joinFinal);
+            loops = loops.map(fairOutline);
             alpha = fillOutlines(loops, width, height);
         }
         await this.pause();
