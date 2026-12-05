@@ -602,22 +602,24 @@ export type StrokeStretch = (y: number, ny: number, depth: number) => number;
  * tall (flat strokes) draws it at that angle.
  */
 export function restroke(loops: number[][], pen: [number, number], stretch: StrokeStretch,
-  tolerance = TRACE_TOLERANCE): number[][] {
+  tolerance = TRACE_TOLERANCE, restoreCorners = true): number[][] {
   const [across, tall] = pen;
   const move = (nx: number, ny: number, _x: number, y: number) => {
     const width = Math.hypot(across * nx, tall * ny);
     return (Math.hypot(across * nx, stretch(y, ny, width) * tall * ny) - width) / 2;
   };
   const corner = CORNER_SIZE * Math.min(across, tall);
-  return loops.map(loop => moveOutline(sharpenCorners(simplify(loop, tolerance), corner), move))
-    .filter(loop => loop.length);
+  return loops.map(loop => {
+    const simple = simplify(loop, tolerance);
+    return moveOutline(restoreCorners ? sharpenCorners(simple, corner) : simple, move);
+  }).filter(loop => loop.length);
 }
 
 // A stroke that ends on a short flat (the middle of an 8, where its bowls
 // join) reads as a wall once the glyph is made taller: the outline comes in
 // at an angle from both sides and stops on the flat. The two sides, continued,
 // meet in a point just inside the flat, which is the shape a pen would leave.
-// This replaces each such flat with that point.
+// This replaces each such flat with a short curve through that point.
 
 // The edges either side of the flat, fitted between these fractions of the
 // flat's height from it, say which way they run.
@@ -710,12 +712,31 @@ function sharpenFlatEnd(loop: number[], band: [number, number], side: 1 | -1): n
     const k = ((b + 1 + c) % n + n) % n;
     if (!inFlat[k]) out.push(loop[2 * k], loop[2 * k + 1]);
   }
-  out.push(x, y);
+  // Run the lips into the point gradually, so the change in angle is spread
+  // over the waist instead of concentrated on one short piece of outline.
+  const [upper, lower] = before[1] < after[1] ? [before, after] : [after, before];
+  const spread = Math.max(0.75, flat * FLAT_LIP_NEAR);
+  const lipAt = (line: number[], py: number): [number, number] => [(py - line[1]) / line[0], py];
+  const up = lipAt(upper, y - spread), down = lipAt(lower, y + spread);
+  const [lastX, lastY] = at(a - 1);
+  const p0 = Math.hypot(up[0] - lastX, up[1] - lastY) < Math.hypot(down[0] - lastX, down[1] - lastY) ? up : down;
+  const p3 = p0 === up ? down : up;
+  const [firstX, firstY] = at(b + 1);
+  const ad = Math.hypot(p0[0] - lastX, p0[1] - lastY) || 1;
+  const bd = Math.hypot(firstX - p3[0], firstY - p3[1]) || 1;
+  const p1: [number, number] = [p0[0] + (p0[0] - lastX) * spread / ad, p0[1] + (p0[1] - lastY) * spread / ad];
+  const p2: [number, number] = [p3[0] - (firstX - p3[0]) * spread / bd, p3[1] - (firstY - p3[1]) * spread / bd];
+  out.push(...p0);
+  for (let k = 1; k <= 12; k++) {
+    const t = k / 12, u = 1 - t;
+    out.push(u ** 3 * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t ** 3 * p3[0],
+      u ** 3 * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t ** 3 * p3[1]);
+  }
   return out;
 }
 
-// The outlines `loops` with the flat ends of a waist in `band` made into
-// points (see sharpenFlatEnd()).
+// The outlines `loops` with the flat ends of a waist in `band` run together
+// in a curve (see sharpenFlatEnd()).
 function sharpenWaist(loops: number[][], band: [number, number]): number[][] {
   let outer = 0, largest = -1;
   loops.forEach((loop, i) => {
@@ -1528,7 +1549,7 @@ export class GlyphFields {
         const base = stretch;
         stretch = (y, ny, depth) => y >= band[0] && y <= band[1] ? 1 : base(y, ny, depth);
       }
-      loops = restroke(loops, tall.pen, stretch, TALL_TOLERANCE);
+      loops = restroke(loops, tall.pen, stretch, TALL_TOLERANCE, !joinGlyph);
       await this.pause();
       if (joinFinal) loops = sharpenWaist(loops, joinFinal);
       alpha = fillOutlines(loops, width, height);
