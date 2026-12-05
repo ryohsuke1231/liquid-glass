@@ -643,13 +643,21 @@ export function restroke(loops, pen, stretch, tolerance = TRACE_TOLERANCE, resto
 // join) reads as a wall once the glyph is made taller: the outline comes in
 // at an angle from both sides and stops on the flat. The two sides, continued,
 // meet in a point just inside the flat, which is the shape a pen would leave.
-// This replaces each such flat with a short curve through that point.
+// This replaces each such flat with that point, and each lip with one smooth
+// curve from the point out to the bowl: the restroked bowl and the waist,
+// which keeps the font's shape, do not meet in a line, so their join is redrawn.
 // The edges either side of the flat, fitted between these fractions of the
 // flat's height from it, say which way they run.
 const FLAT_LIP_NEAR = 0.4;
 const FLAT_LIP_FAR = 1.6;
 // The point may lie up to this many times the flat's height inside it.
 const FLAT_END_REACH = 3;
+// A lip's curve ends this many bands (of the waist's rows) beyond the band, where the bowl is clean again.
+const LIP_REACH = 1;
+// The restroke comes in over this many bands beyond the band's edge; the outline there is not fitted.
+const WAIST_EASE = 0.5;
+// The bowl's direction at the end of a lip's curve is measured over this many px of outline.
+const LIP_SPAN = 8;
 
 function outlineBox(loop) {
     let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
@@ -660,6 +668,111 @@ function outlineBox(loop) {
         y1 = Math.max(y1, loop[i + 1]);
     }
     return [x0, y0, x1, y1];
+}
+
+// The control points of the cubic from `p0` to `p3` that leaves p0 along `u` and arrives at p3 along `w`
+// (a unit vector from p3 back along the curve), nearest to `data` in the least-squares sense.
+function fitCubic(data, p0, p3, u, w) {
+    const m = data.length;
+    const t = new Float64Array(m);
+    let total = 0;
+    const arc = data.map((d, i) => total += Math.hypot(d[0] - (i ? data[i - 1][0] : p0[0]), d[1] - (i ? data[i - 1][1] : p0[1])));
+    total += Math.hypot(p3[0] - data[m - 1][0], p3[1] - data[m - 1][1]);
+    for (let i = 0; i < m; i++)
+        t[i] = arc[i] / total;
+    const third = Math.hypot(p3[0] - p0[0], p3[1] - p0[1]) / 3;
+    let [a, b] = [third, third];
+    const control = () => [[p0[0] + a * u[0], p0[1] + a * u[1]], [p3[0] + b * w[0], p3[1] + b * w[1]]];
+    for (let round = 0; round < 6; round++) {
+        let [c11, c12, c22, x1, x2] = [0, 0, 0, 0, 0];
+        for (let i = 0; i < m; i++) {
+            const [s, r] = [t[i], 1 - t[i]];
+            const [b0, b1, b2, b3] = [r ** 3, 3 * r * r * s, 3 * r * s * s, s ** 3];
+            const [a1x, a1y, a2x, a2y] = [u[0] * b1, u[1] * b1, w[0] * b2, w[1] * b2];
+            const rx = data[i][0] - (p0[0] * (b0 + b1) + p3[0] * (b2 + b3));
+            const ry = data[i][1] - (p0[1] * (b0 + b1) + p3[1] * (b2 + b3));
+            c11 += a1x * a1x + a1y * a1y;
+            c12 += a1x * a2x + a1y * a2y;
+            c22 += a2x * a2x + a2y * a2y;
+            x1 += a1x * rx + a1y * ry;
+            x2 += a2x * rx + a2y * ry;
+        }
+        const det = c11 * c22 - c12 * c12;
+        if (Math.abs(det) < 1e-9)
+            break;
+        [a, b] = [(x1 * c22 - x2 * c12) / det, (c11 * x2 - c12 * x1) / det];
+        // A handle that came out backwards or absurdly long would loop the curve.
+        a = Math.min(Math.max(a, third / 4), third * 4);
+        b = Math.min(Math.max(b, third / 4), third * 4);
+        const [p1, p2] = control();
+        for (let i = 0; i < m; i++) {
+            const [s, r] = [t[i], 1 - t[i]];
+            const at2 = (k) => r ** 3 * p0[k] + 3 * r * r * s * p1[k] + 3 * r * s * s * p2[k] + s ** 3 * p3[k];
+            const d1 = (k) => 3 * (r * r * (p1[k] - p0[k]) + 2 * r * s * (p2[k] - p1[k]) + s * s * (p3[k] - p2[k]));
+            const d2 = (k) => 6 * (r * (p2[k] - 2 * p1[k] + p0[k]) + s * (p3[k] - 2 * p2[k] + p1[k]));
+            const f = (at2(0) - data[i][0]) * d1(0) + (at2(1) - data[i][1]) * d1(1);
+            const df = d1(0) ** 2 + d1(1) ** 2 + (at2(0) - data[i][0]) * d2(0) + (at2(1) - data[i][1]) * d2(1);
+            if (Math.abs(df) > 1e-9)
+                t[i] = Math.min(Math.max(t[i] - f / df, 0), 1);
+        }
+    }
+    return control();
+}
+
+// The curve of the lip that leaves the waist's flat at index `from` of the outline (`at(k)`, `n` points),
+// walking the way `step` says, from `tip` (where the lip's `line`, y = line[0] x + line[1], ends) out to
+// the point `end` where the outline is clean again. It leaves the tip along the line and arrives along the
+// outline's own direction, following the font's points in the band and those far enough beyond it. Null
+// when the outline never gets that far.
+function lipCurve(at, n, from, step, band, tip, line) {
+    const height = band[1] - band[0];
+    const reach = LIP_REACH * height;
+    // Which way the lip goes: up (to smaller y) or down.
+    let up = true;
+    for (let c = 0; c < n; c++) {
+        const dy = at(from + step * c)[1] - tip[1];
+        if (Math.abs(dy) > 2) {
+            up = dy < 0;
+            break;
+        }
+    }
+    const beyond = (py) => up ? band[0] - py : py - band[1];
+    const walk = [];
+    const arc = [];
+    let end = -1;
+    for (let c = 0; c < n / 2; c++) {
+        const p = at(from + step * c);
+        arc.push((arc[c - 1] ?? 0) + (c ? Math.hypot(p[0] - walk[c - 1][0], p[1] - walk[c - 1][1]) : 0));
+        walk.push(p);
+        if (end < 0 && beyond(p[1]) >= reach)
+            end = c;
+        if (end >= 0 && arc[c] - arc[end] >= LIP_SPAN)
+            break;
+    }
+    if (end < 3 || arc[walk.length - 1] - arc[end] < LIP_SPAN)
+        return null;
+    const anchor = walk[end];
+    let before = end;
+    while (before > 0 && arc[end] - arc[before] < LIP_SPAN)
+        before--;
+    const dir = [walk[walk.length - 1][0] - walk[before][0], walk[walk.length - 1][1] - walk[before][1]];
+    const dirLen = Math.hypot(dir[0], dir[1]) || 1;
+    const w = [-dir[0] / dirLen, -dir[1] / dirLen];
+    const lean = Math.hypot(1, line[0]);
+    const along = (anchor[0] - tip[0]) * (1 / lean) + (anchor[1] - tip[1]) * (line[0] / lean) >= 0 ? 1 : -1;
+    const u = [along / lean, along * line[0] / lean];
+    const data = walk.slice(0, end).filter(p => beyond(p[1]) <= 0 || beyond(p[1]) >= WAIST_EASE * height);
+    if (data.length < 4)
+        return null;
+    const [p1, p2] = fitCubic(data, tip, anchor, u, w);
+    const count = Math.max(8, Math.ceil(Math.hypot(anchor[0] - tip[0], anchor[1] - tip[1])));
+    const curve = [];
+    for (let k = 1; k <= count; k++) {
+        const [s, r] = [k / count, 1 - k / count];
+        for (const j of [0, 1])
+            curve.push(r ** 3 * tip[j] + 3 * r * r * s * p1[j] + 3 * r * s * s * p2[j] + s ** 3 * anchor[j]);
+    }
+    return { end: from + step * end, curve };
 }
 
 // One flat end of `loop` in `band` (its rows), on the left side when `side`
@@ -738,34 +851,18 @@ function sharpenFlatEnd(loop, band, side) {
         return loop;
     if (y < band[0] - flat || y > band[1] + flat)
         return loop;
-    const inFlat = new Uint8Array(n);
-    for (let k = a; k <= b; k++)
-        inFlat[((k % n) + n) % n] = 1;
+    const apex = [x, y];
+    const lipOf = (from, step, line) => lipCurve(at, n, from, step, band, apex, line);
+    const first = lipOf(a - 1, -1, before), second = lipOf(b + 1, 1, after);
+    if (!first || !second)
+        return loop;
+    // From the bowl at one lip's end, round the tip, to the bowl at the other's.
     const out = [];
-    for (let c = 0; c < n; c++) {
-        const k = ((b + 1 + c) % n + n) % n;
-        if (!inFlat[k])
-            out.push(loop[2 * k], loop[2 * k + 1]);
-    }
-    // Run the lips into the point gradually, so the change in angle is spread
-    // over the waist instead of concentrated on one short piece of outline.
-    const [upper, lower] = before[1] < after[1] ? [before, after] : [after, before];
-    const spread = Math.max(0.75, flat * FLAT_LIP_NEAR);
-    const lipAt = (line, py) => [(py - line[1]) / line[0], py];
-    const up = lipAt(upper, y - spread), down = lipAt(lower, y + spread);
-    const [lastX, lastY] = at(a - 1);
-    const p0 = Math.hypot(up[0] - lastX, up[1] - lastY) < Math.hypot(down[0] - lastX, down[1] - lastY) ? up : down;
-    const p3 = p0 === up ? down : up;
-    const [firstX, firstY] = at(b + 1);
-    const ad = Math.hypot(p0[0] - lastX, p0[1] - lastY) || 1;
-    const bd = Math.hypot(firstX - p3[0], firstY - p3[1]) || 1;
-    const p1 = [p0[0] + (p0[0] - lastX) * spread / ad, p0[1] + (p0[1] - lastY) * spread / ad];
-    const p2 = [p3[0] - (firstX - p3[0]) * spread / bd, p3[1] - (firstY - p3[1]) * spread / bd];
-    out.push(...p0);
-    for (let k = 1; k <= 12; k++) {
-        const t = k / 12, u = 1 - t;
-        out.push(u ** 3 * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t ** 3 * p3[0], u ** 3 * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t ** 3 * p3[1]);
-    }
+    for (let k = second.end; k <= first.end + n; k++)
+        out.push(...at(k));
+    for (let i = first.curve.length - 4; i >= 0; i -= 2)
+        out.push(first.curve[i], first.curve[i + 1]);
+    out.push(x, y, ...second.curve.slice(0, -2));
     return out;
 }
 
@@ -1573,11 +1670,16 @@ export class GlyphFields {
                 height += tall.extra;
             }
             await this.pause();
-            // The waist keeps the font's own shape and is not restroked.
+            // The waist keeps the font's own shape and is not restroked; beyond it the restroke comes in gradually,
+            // since a step at the band's edge makes the outline there jump.
             if (joinFinal) {
                 const band = joinFinal;
                 const base = stretch;
-                stretch = (y, ny, depth) => y >= band[0] && y <= band[1] ? 1 : base(y, ny, depth);
+                const ease = WAIST_EASE * (band[1] - band[0]);
+                stretch = (y, ny, depth) => {
+                    const k = Math.min(Math.max(band[0] - y, y - band[1], 0) / ease, 1);
+                    return k > 0 ? 1 + (base(y, ny, depth) - 1) * k * k * (3 - 2 * k) : 1;
+                };
             }
             loops = restroke(loops, tall.pen, stretch, TALL_TOLERANCE, !joinGlyph);
             await this.pause();
