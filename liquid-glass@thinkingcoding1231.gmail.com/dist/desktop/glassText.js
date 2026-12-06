@@ -432,8 +432,6 @@ const CORNER_TURN = 0.5;
 // turn by more than CORNER_ACUTE, where the lines of a narrow wedge cross a long way past its rounded tip.
 const CORNER_ACUTE = 2.3;
 const CORNER_REACH = 3;
-// A narrow wedge's strokes are moved in full this many pen widths from its tip, and not at all at the tip.
-const TIP_REACH = 2;
 
 // The runs of `loop` (see above) and the corner each is put back to, by the index its first point has.
 function cornerRuns(loop, limit) {
@@ -466,7 +464,7 @@ function cornerRuns(loop, limit) {
                 const t = ((b0[0] - a1[0]) * vy - (b0[1] - a1[1]) * vx) / det;
                 const at = [a1[0] + ux * t, a1[1] + uy * t];
                 if (Math.hypot(at[0] - (a1[0] + b0[0]) / 2, at[1] - (a1[1] + b0[1]) / 2) <= (turn >= CORNER_ACUTE ? CORNER_REACH : 1) * run) {
-                    corners.set(k % n, { end: m % n, at, acute: turn >= CORNER_ACUTE });
+                    corners.set(k % n, { end: m % n, at });
                 }
             }
         }
@@ -475,17 +473,13 @@ function cornerRuns(loop, limit) {
     return corners;
 }
 
-// The points of `loop` at the indices `kept`, with the corners found on its coarse outline put back, and
-// the tips of its narrow wedges.
+// The points of `loop` at the indices `kept`, with the corners found on its coarse outline put back.
 function sharpenCorners(loop, kept, limit) {
     const n = loop.length / 2;
     const coarse = simplifyKeep(loop, CORNER_COARSE);
     // The corner that replaces each point of a run.
     const cornerAt = new Map();
-    const tips = [];
-    for (const [k, { end, at, acute }] of cornerRuns(pointsAt(loop, coarse), limit)) {
-        if (acute)
-            tips.push(at);
+    for (const [k, { end, at }] of cornerRuns(pointsAt(loop, coarse), limit)) {
         for (let i = coarse[k];; i = (i + 1) % n) {
             cornerAt.set(i, at);
             if (i === coarse[end])
@@ -503,7 +497,7 @@ function sharpenCorners(loop, kept, limit) {
         if (corner)
             placed.add(corner);
     }
-    return { points, tips };
+    return points;
 }
 
 /**
@@ -657,17 +651,12 @@ export function fillOutlines(loops, w, h) {
 export function restroke(loops, pen, stretch, tolerance = TRACE_TOLERANCE) {
     const [across, tall] = pen;
     const corner = CORNER_SIZE * Math.min(across, tall);
-    const reach = TIP_REACH * Math.min(across, tall);
     return loops.map(loop => {
         const kept = simplifyKeep(loop, tolerance);
-        const { points, tips } = sharpenCorners(loop, kept, corner);
-        // The strokes that meet at a wedge's tip are moved less the nearer they are to it, so the tip stays
-        // where the font has it, as far from the stroke's outer edge, instead of closing in on it.
+        const points = sharpenCorners(loop, kept, corner);
         const move = (nx, ny, x, y) => {
             const width = Math.hypot(across * nx, tall * ny);
-            const full = (Math.hypot(across * nx, stretch(y, ny, width) * tall * ny) - width) / 2;
-            const near = Math.min(...tips.map(([tx, ty]) => Math.hypot(x - tx, y - ty)), reach) / reach;
-            return full * near * near * (3 - 2 * near);
+            return (Math.hypot(across * nx, stretch(y, ny, width) * tall * ny) - width) / 2;
         };
         return moveOutline(points, move);
     }).filter(loop => loop.length);
@@ -1393,6 +1382,8 @@ export class GlyphFields {
     // How the digits are made taller, and how the colon is: evenly either way,
     // so its dots keep their shape.
     _tall = null;
+    // The shared row map of the digits' band (see _sharedShares()).
+    _shares = null;
     // The pauses waiting for the main loop, and how to give each up.
     _pauses = new Map();
 
@@ -1432,9 +1423,10 @@ export class GlyphFields {
         });
     }
 
-    // How the glyphs are made taller, in px at the font's size. Evenly, a glyph is drawn `height` times as
-    // tall about the top of the digits, with nothing else done to it; the upright style spaces the rows
-    // of the digits that have upright strokes, and an 8 is drawn evenly in either style.
+    // How the glyphs are made taller, in px at the font's size. Evenly, a glyph is drawn `height` times
+    // as tall about the top of the digits, its strokes then pulled back to their own width; the upright
+    // style spaces the rows of the digits that have upright strokes. The colon's dots are always even, so
+    // they stay round.
     _tallness() {
         if (this._tall)
             return this._tall;
@@ -1447,7 +1439,7 @@ export class GlyphFields {
             const even = { even: true, scale: this.height, center: top, pen };
             const digits = this.style === 'upright'
                 ? { even: false, top, bottom: this._band[1], extra: Math.round((this.height - 1) * h), pen } : even;
-            return { digits, colon: even, plain: even };
+            return { digits, colon: even };
         })();
         // Measured again next time when it failed.
         this._tall.catch(() => {
@@ -1456,12 +1448,43 @@ export class GlyphFields {
         return this._tall;
     }
 
+    // The rows of the digits' band, made taller by the same map for every glyph. Sharing one map keeps
+    // the digits aligned with one another: a map of its own would grow a 3's flat top differently from a
+    // 6's round one, and space the two apart.
+    _sharedShares() {
+        if (this._shares)
+            return this._shares;
+        this._shares = (async () => {
+            const big = await rasterize(this._face, '0123456789', SUPERSAMPLE, this.stretch, null, 2, this.cancellable);
+            const top = Math.round(this._band[0] * SUPERSAMPLE + big.originY);
+            const bottom = Math.round(this._band[1] * SUPERSAMPLE + big.originY);
+            return rowShares(big.alpha, big.width, top, bottom);
+        })();
+        this._shares.catch(() => {
+            this._shares = null;
+        });
+        return this._shares;
+    }
+
     // How thick the strokes of `text` are, px at the font's size (see strokeWidths()).
     async _pen(text) {
         const scale = Math.min(MEASURE_HEIGHT / this.digitHeight, SUPERSAMPLE);
         const big = await rasterize(this._face, text, scale, this.stretch, null, 2, this.cancellable);
         const [across, tall] = strokeWidths(big.alpha, big.width, big.height);
         return [across / scale, tall / scale];
+    }
+
+    // `loops` with each glyph's own ink top pulled up to `bandTop`, about `baseline`. A flat-topped
+    // digit (a 1, a 3) starts below the band's top while a round one (a 0, a 6) starts at it, so drawn
+    // as they are the flat ones come out shorter and their tops sit lower than their neighbours'.
+    _liftTop(loops, alpha, width, height, bandTop, baseline) {
+        let inkTop = 0;
+        while (inkTop < height && !alpha.subarray(inkTop * width, (inkTop + 1) * width).some(v => v >= 128))
+            inkTop++;
+        if (inkTop <= bandTop)
+            return loops;
+        const scale = (baseline - bandTop) / (baseline - inkTop);
+        return loops.map(loop => loop.map((v, i) => i % 2 ? baseline - (baseline - v) * scale : v));
     }
 
     _glyph(ch) {
@@ -1477,7 +1500,7 @@ export class GlyphFields {
 
     async _buildGlyph(ch) {
         const both = await this._tallness();
-        const t = both && (ch === ':' ? both.colon : ch === '8' ? both.plain : both.digits);
+        const t = both && (ch === ':' ? both.colon : both.digits);
         const tall = t && scaledTall(t, SUPERSAMPLE, t.pen);
         // The colon's dots are not stretched and drawn back to a dot's thickness,
         // which leaves a traced outline with corners on them: each is drawn as the
@@ -1492,15 +1515,30 @@ export class GlyphFields {
             originY += moved.above;
         }
         else if (tall && !tall.even) {
+            const shares = await this._sharedShares();
             await this.pause();
             const top = Math.min(Math.max(Math.round(tall.top + big.originY), 0), height - 1);
-            const bottom = Math.min(Math.max(Math.round(tall.bottom + big.originY), top + 1), height - 1);
-            const lands = rowLandings(height, top, rowShares(alpha, width, top, bottom), tall.extra);
+            const baseline = tall.bottom + big.originY;
+            const lands = rowLandings(height, top, shares, tall.extra);
             await this.pause();
-            let { loops, stretch } = spaceRows(traceOutlines(alpha, width, height).map(fairOutline), lands);
+            const traced = this._liftTop(traceOutlines(alpha, width, height).map(fairOutline), alpha, width, height, top, baseline);
+            let { loops, stretch } = spaceRows(traced, lands);
             height += tall.extra;
             await this.pause();
             loops = restroke(loops, tall.pen, stretch, TALL_TOLERANCE);
+            await this.pause();
+            loops = loops.map(fairOutline);
+            alpha = fillOutlines(loops, width, height);
+        }
+        else if (tall && tall.even) {
+            // Drawn evenly taller, the strokes came out as much thicker as they lie flat; pulled back to
+            // the pen's own width, they keep it whichever way they face.
+            await this.pause();
+            const bandTop = tallY(tall, this._band[0] * SUPERSAMPLE) + big.originY;
+            const baseline = tallY(tall, this._band[1] * SUPERSAMPLE) + big.originY;
+            let loops = this._liftTop(traceOutlines(alpha, width, height).map(fairOutline), alpha, width, height, bandTop, baseline);
+            await this.pause();
+            loops = restroke(loops, tall.pen, () => tall.scale, TALL_TOLERANCE);
             await this.pause();
             loops = loops.map(fairOutline);
             alpha = fillOutlines(loops, width, height);
