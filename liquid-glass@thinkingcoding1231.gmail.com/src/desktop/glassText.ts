@@ -242,6 +242,10 @@ const CORNER_SIZE = 0.5;
 // A corner whose moved lines meet further out than this many times the move
 // is too sharp to keep; it is cut off between them instead.
 const MITER_LIMIT = 6;
+// Where the two pieces at a point turn by less than about 20 degrees (the cosine
+// of their normals is above this), the point is not a corner: its move is taken
+// along its own normal, so a curve the move varies along does not come out wavy.
+const SMOOTH_JOIN = 0.94;
 
 // The mean of the middle half of `values`: one side of a stroke may reach
 // its middle and the other not, and joins and ends are far off either way.
@@ -481,10 +485,10 @@ function sharpenCorners(loop: number[], kept: number[], limit: number): number[]
 /**
  * `loop` (ink on its left) with every piece moved into the ink by
  * `move(nx, ny, x, y)` px, its normal into the ink being (nx, ny) and its
- * middle (x, y): the corners
- * where the moved pieces' lines cross. A piece the move turns round (a curve
- * or a corner tighter than the move) is dropped, and its neighbours meet
- * instead. Empty when nothing is left.
+ * middle (x, y): at a corner, where the moved pieces' lines cross; along a
+ * curve, where the piece's own normal takes it (see SMOOTH_JOIN). A piece the
+ * move turns round (a curve or a corner tighter than the move) is dropped, and
+ * its neighbours meet instead. Empty when nothing is left.
  */
 export function moveOutline(loop: number[], move: (nx: number, ny: number, x: number, y: number) => number): number[] {
   const n = loop.length / 2;
@@ -509,13 +513,28 @@ export function moveOutline(loop: number[], move: (nx: number, ny: number, x: nu
       const x = (along[a] * ny[b] - ny[a] * along[b]) / det, y = (nx[a] * along[b] - along[a] * nx[b]) / det;
       if (Math.hypot(x - cx, y - cy) <= MITER_LIMIT * Math.max(shift[a], shift[b], 0.5)) return [x, y];
     }
-    // Nearly in line, or too sharp a corner: between where the two lines pass the corner.
+    // Nearly in line, or a corner too sharp to keep: between where the two lines pass the corner.
     const end = (a + 1) % n;
     const [ex, ey] = [loop[2 * end], loop[2 * end + 1]];
     return [(ex + nx[a] * shift[a] + cx + nx[b] * shift[b]) / 2, (ey + ny[a] * shift[a] + cy + ny[b] * shift[b]) / 2];
   };
   const xs = new Float64Array(n), ys = new Float64Array(n);
-  for (let k = 0; k < n; k++) [xs[k], ys[k]] = start(prev[k], k);
+  for (let k = 0; k < n; k++) {
+    const a = prev[k], b = k;
+    // A corner: where the two moved lines cross. Along a curve the two lines are nearly parallel, and
+    // where the move differs from one piece to the next their crossing runs far along them and leaves
+    // a wave in the outline; there the corner is taken between them instead, on the vertex's own
+    // normal, which is the same point wherever the move is even.
+    if (nx[a] * nx[b] + ny[a] * ny[b] > SMOOTH_JOIN) {
+      let [sx, sy] = [nx[a] + nx[b], ny[a] + ny[b]];
+      const sl = Math.hypot(sx, sy);
+      if (sl > 1e-6) { sx /= sl; sy /= sl; } else { [sx, sy] = [nx[b], ny[b]]; }
+      const d = move(sx, sy, loop[2 * b], loop[2 * b + 1]);
+      [xs[k], ys[k]] = [loop[2 * b] + sx * d, loop[2 * b + 1] + sy * d];
+    } else {
+      [xs[k], ys[k]] = start(a, b);
+    }
+  }
   let alive = n;
   for (let changed = true; changed && alive >= 3;) {
     changed = false;
