@@ -722,6 +722,11 @@ function chordStray(loop: number[], s: number, e: number): number {
 // thickness is a real end of a stroke and stays.
 const TIP_MAX = 0.5;
 const TIP_TURN = 1.0;
+// How far the pieces beside the tip may turn from it before they count as the
+// sides. The pieces up to this are taken in and dropped too: the short
+// shoulders that still continue the flat would otherwise leave a step at the
+// corner.
+const TIP_SHOULDER = 0.8;
 
 function mergeFlatTips(loop: number[], pen: [number, number], scaleAt: (x: number, y: number) => number): number[] {
   const n = loop.length / 2;
@@ -749,10 +754,21 @@ function mergeFlatTips(loop: number[], pen: [number, number], scaleAt: (x: numbe
     const thickness = Math.hypot(pen[0] * Math.cos(angle), pen[1] * Math.sin(angle));
     if (arc / Math.max(scaleAt(mx, my), 0.5) >= TIP_MAX * thickness) continue;
     const corner = lineIntersection(loop, before, end);
-    for (let v = s; ; v = (v + 1) % n) {
+    // Take in the shoulders that still run nearly the same way as the flat.
+    const flat = edgeAngle(loop, s);
+    let from = s, to = e;
+    for (let k = 0; k < n; k++) {
+      if (Math.abs(angleGap(edgeAngle(loop, (from + n - 1) % n), flat)) > TIP_SHOULDER) break;
+      from = (from + n - 1) % n;
+    }
+    for (let k = 0; k < n; k++) {
+      if (Math.abs(angleGap(edgeAngle(loop, (to + 1) % n), flat)) > TIP_SHOULDER) break;
+      to = (to + 1) % n;
+    }
+    for (let v = from; ; v = (v + 1) % n) {
       drop[v] = 1;
       cornerAt.set(v, corner);
-      if (v === e) break;
+      if (v === to) break;
     }
   }
   const out: number[] = [];
@@ -781,9 +797,8 @@ export function restroke(loops: number[][], pen: [number, number], stretch: Stro
   const [across, tall] = pen;
   const corner = CORNER_SIZE * Math.min(across, tall);
   return loops.map(loop => {
-    const dense = mergeFlatTips(loop, pen, (x, y) => stretch(y, 1, 1));
-    const kept = simplifyKeep(dense, tolerance);
-    const points = sharpenCorners(dense, kept, corner);
+    const kept = simplifyKeep(loop, tolerance);
+    const points = sharpenCorners(loop, kept, corner);
     const move = (nx: number, ny: number, x: number, y: number) => {
       const width = Math.hypot(across * nx, tall * ny);
       return (Math.hypot(across * nx, stretch(y, ny, width) * tall * ny) - width) / 2;
@@ -910,11 +925,6 @@ const BEND_HALF = 0.12;
 // FLAT_START + FLAT_HALF.
 const FLAT_START = 1.5;
 const FLAT_HALF = 1;
-// A row whose longest stroke is this many times the glyph's usual stroke runs
-// along a horizontal one (a bar, the top of a bowl), whose thickness is kept;
-// fully past BAR_START + BAR_SPAN.
-const BAR_START = 1.4;
-const BAR_SPAN = 0.3;
 // No row costs more than BEND_COST_MAX for bending, so the sharpest rows of a
 // curve do not stand out from the rest. Rows within half a stroke of where an
 // edge starts or ends cost END_COST more: the pixels there move with
@@ -986,7 +996,8 @@ function bandRows(alpha: Uint8Array, w: number, top: number, bottom: number): Ba
   const longest = new Float64Array(n + 1);
   const inked: boolean[] = [];
   for (let r = 0; r <= n; r++) {
-    edges.push(rowEdges(alpha, w, top + r));
+    const row = rowEdges(alpha, w, top + r);
+    edges.push(row);
     let run = 0, ink = false;
     for (let x = 0, i = (top + r) * w; x < w; x++, i++) {
       run = alpha[i] >= 128 ? run + 1 : 0;
@@ -1072,7 +1083,6 @@ function bandShares(rows: BandRows): Float64Array {
   if (m <= 0) return shares;
 
   const cost = new Float64Array(m);
-  const along = new Float64Array(m);
   for (let r = first; r <= last; r++) {
     let bend = 0, flat = 0, end = false;
     // Drawn but never covered past half: the tip of a curve.
@@ -1086,10 +1096,11 @@ function bandShares(rows: BandRows): Float64Array {
     });
     const b = bend / BEND_HALF;
     const f = Math.max(flat - FLAT_START, 0) / FLAT_HALF;
-    const bar = Math.min(Math.max(rows.longest[r] / rows.stroke - BAR_START, 0) / BAR_SPAN, 1);
-    along[r - first] = bar;
+    // A bar grows with the curves too; the thinning gives it its own
+    // thickness back, and holding its rows would move the change of growth
+    // onto the diagonal beside it, where the outline would step.
     const bending = Math.min((1 + b * b) * (1 + f * f), BEND_COST_MAX) + (end ? END_COST : 0);
-    cost[r - first] = bending + HOLD * (bar * bar + (lone ? 1 : 0));
+    cost[r - first] = bending + HOLD * (lone ? 1 : 0);
   }
   // Ties between rows r and r + 1, through the edges that run on.
   const tie = new Float64Array(m);
@@ -1102,9 +1113,7 @@ function bandShares(rows: BandRows): Float64Array {
       const slope = Math.abs(a + b) / 2, bend = (rows.bends[r][i] + rows.bends[r + 1][j]) / 2;
       pull = Math.max(pull, (slope / SLOPE_TIE) ** 2 + (bend / BEND_TIE) ** 2);
     });
-    // Not into a bar, which keeps its thickness however the edges that
-    // run into it grow.
-    const reach = n * pull * (1 - along[r - first]) * (1 - along[r + 1 - first]);
+    const reach = n * pull;
     tie[r - first] = reach * reach;
   }
   // Each row takes in inverse to its cost, then the ties even that out:
@@ -1538,8 +1547,6 @@ export class GlyphFields {
   // How the digits are made taller, and how the colon is: evenly either way,
   // so its dots keep their shape.
   private _tall: Promise<{ digits: Tallness, colon: Tallness } | null> | null = null;
-  // The shared row map of the digits' band (see _sharedShares()).
-  private _shares: Promise<Float64Array> | null = null;
   // The pauses waiting for the main loop, and how to give each up.
   private _pauses = new Map<number, (error: GLib.Error) => void>();
 
@@ -1598,23 +1605,6 @@ export class GlyphFields {
     return this._tall;
   }
 
-  // The rows of the digits' band, made taller by the same map for every glyph. Sharing one map keeps
-  // the digits aligned with one another: a map of its own would grow a 3's flat top differently from a
-  // 6's round one, and space the two apart.
-  private _sharedShares(): Promise<Float64Array> {
-    if (this._shares) return this._shares;
-    this._shares = (async () => {
-      const big = await rasterize(this._face, '0123456789', SUPERSAMPLE, this.stretch, null, 2, this.cancellable);
-      const top = Math.round(this._band[0] * SUPERSAMPLE + big.originY);
-      const bottom = Math.round(this._band[1] * SUPERSAMPLE + big.originY);
-      return rowShares(big.alpha, big.width, top, bottom);
-    })();
-    this._shares.catch(() => {
-      this._shares = null;
-    });
-    return this._shares;
-  }
-
   // How thick the strokes of `text` are, px at the font's size (see strokeWidths()).
   private async _pen(text: string): Promise<[number, number]> {
     const scale = Math.min(MEASURE_HEIGHT / this.digitHeight, SUPERSAMPLE);
@@ -1663,16 +1653,25 @@ export class GlyphFields {
       ({ alpha, height } = moved);
       originY += moved.above;
     } else if (tall && !tall.even) {
-      const shares = await this._sharedShares();
-      await this.pause();
       const top = Math.min(Math.max(Math.round(tall.top + big.originY), 0), height - 1);
       const baseline = tall.bottom + big.originY;
+      // The rows are spaced by the glyph's own outline, so its curves and
+      // joins scale as far as they can while its upright strokes take the
+      // rest; a map shared with the other digits would stretch this glyph's
+      // curve by another glyph's strokes.
+      const shares = rowShares(alpha, width, top, Math.min(Math.round(baseline), height - 1));
       const lands = rowLandings(height, top, shares, tall.extra);
       await this.pause();
       const traced = this._liftTop(traceOutlines(alpha, width, height).map(fairOutline), alpha, width, height,
         top, baseline);
       let { loops, stretch } = spaceRows(traced, lands);
       height += tall.extra;
+      // The font rounds off the bottom of a narrow join; the rows there grow
+      // with the glyph while the sides move into the ink, so the flat would
+      // stretch into a wall. It is drawn out to the corner the sides make
+      // before the thinning, so the corner is moved like the sides.
+      await this.pause();
+      loops = loops.map(loop => mergeFlatTips(loop, tall.pen, (x, y) => stretch(y, 1, 1)));
       await this.pause();
       loops = restroke(loops, tall.pen, stretch, TALL_TOLERANCE);
       await this.pause();

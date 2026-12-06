@@ -243,6 +243,10 @@ test('the parts above and below the join in the middle of a 3 grow alike', () =>
   const rows = coveredRows(tall, w, h + extra, 30);
   const runs = [];
   rows.forEach((y, i) => (i === 0 || rows[i - 1] !== y - 1 ? runs.push([y]) : runs[runs.length - 1].push(y)));
+  // The join between the bowls can pinch to a row or two of thin coverage;
+  // take the parts either side of it as one.
+  for (let i = runs.length - 2; i >= 0; i--)
+    if (runs[i + 1][0] - runs[i][runs[i].length - 1] <= 3) runs[i] = runs[i].concat(runs[i + 1]), runs.splice(i + 1, 1);
   // Column 30 crosses the upper bowl's top, the join (the upper bowl's
   // bottom on the lower one's top) and the lower bowl's bottom.
   assert.equal(runs.length, 3);
