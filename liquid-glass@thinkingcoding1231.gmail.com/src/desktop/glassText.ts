@@ -637,6 +637,140 @@ export function fillOutlines(loops: number[][], w: number, h: number): Uint8Arra
  */
 export type StrokeStretch = (y: number, ny: number, depth: number) => number;
 
+// The direction of the piece of a loop that starts at point `k`, as an angle.
+function edgeAngle(loop: number[], k: number): number {
+  const n = loop.length / 2, j = (k + 1) % n;
+  return Math.atan2(loop[2 * j + 1] - loop[2 * k + 1], loop[2 * j] - loop[2 * k]);
+}
+
+// The turn from one direction to another, in [-pi, pi].
+function angleGap(a: number, b: number): number {
+  let d = a - b;
+  while (d > Math.PI) d -= 2 * Math.PI;
+  while (d < -Math.PI) d += 2 * Math.PI;
+  return d;
+}
+
+// Where the lines through the pieces `a` and `b` of a loop cross.
+function lineIntersection(loop: number[], a: number, b: number): [number, number] {
+  const n = loop.length / 2;
+  const [ax, ay] = [loop[2 * a], loop[2 * a + 1]];
+  const [a2x, a2y] = [loop[2 * ((a + 1) % n)], loop[2 * ((a + 1) % n) + 1]];
+  const [bx, by] = [loop[2 * b], loop[2 * b + 1]];
+  const [b2x, b2y] = [loop[2 * ((b + 1) % n)], loop[2 * ((b + 1) % n) + 1]];
+  const [ux, uy, vx, vy] = [a2x - ax, a2y - ay, b2x - bx, b2y - by];
+  const det = ux * vy - uy * vx;
+  if (Math.abs(det) < 1e-6) return [(a2x + bx) / 2, (a2y + by) / 2];
+  const t = ((bx - ax) * vy - (by - ay) * vx) / det;
+  return [ax + ux * t, ay + uy * t];
+}
+
+// The runs of `loop` whose pieces all run the same way (within `spread`
+// radians) and are at least `minArc` px long, as [first edge, last edge]. The
+// scan starts where the direction changes, so no run is cut at the seam.
+function straightRuns(loop: number[], spread: number, minArc: number): [number, number][] {
+  const n = loop.length / 2;
+  const angle = new Float64Array(n), length = new Float64Array(n);
+  for (let k = 0; k < n; k++) {
+    const j = (k + 1) % n;
+    length[k] = Math.hypot(loop[2 * j] - loop[2 * k], loop[2 * j + 1] - loop[2 * k + 1]);
+    angle[k] = edgeAngle(loop, k);
+  }
+  let seam = 0;
+  for (let k = 0; k < n; k++)
+    if (Math.abs(angleGap(angle[k], angle[(k + n - 1) % n])) >= spread) { seam = k; break; }
+  const runs: [number, number][] = [];
+  for (let seen = 0; seen < n;) {
+    const start = (seam + seen) % n;
+    let end = start, arc = length[start], count = 1;
+    while (count < n && Math.abs(angleGap(angle[(end + 1) % n], angle[start])) < spread) {
+      end = (end + 1) % n;
+      arc += length[end];
+      count++;
+    }
+    if (arc >= minArc) runs.push([start, end]);
+    seen += count;
+  }
+  return runs;
+}
+
+// How close the pieces of a run must run to count as straight, and how long
+// the run must be before bending it matters. A run that strays from its own
+// chord is a shallow curve and is left as it is.
+const STRAIGHT_SPREAD = 0.015;
+const STRAIGHT_MIN = 4;
+const STRAIGHT_STRAY = 0.12;
+
+// How far (px) the points of `loop` from `s` to `e` stray from the chord
+// between the two.
+function chordStray(loop: number[], s: number, e: number): number {
+  const n = loop.length / 2;
+  const [ax, ay, bx, by] = [loop[2 * s], loop[2 * s + 1], loop[2 * e], loop[2 * e + 1]];
+  const len = Math.hypot(bx - ax, by - ay) || 1;
+  let worst = 0;
+  for (let k = (s + 1) % n; k !== e; k = (k + 1) % n)
+    worst = Math.max(worst, Math.abs((bx - ax) * (ay - loop[2 * k + 1]) - (ax - loop[2 * k]) * (by - ay)) / len);
+  return worst;
+}
+
+// A blunt tip: a short straight run whose two neighbours turn sharply, as
+// where the font rounds off the bottom of a narrow wedge (the waist of an 8,
+// the inner corner of a 3). Its rows grow with the glyph while the neighbours
+// move into the ink, and because the run has no move of its own it would
+// stretch into a long wall. It is replaced by the single point where the
+// neighbours' lines meet. A run longer than TIP_MAX times the stroke's
+// thickness is a real end of a stroke and stays.
+const TIP_MAX = 0.5;
+const TIP_TURN = 1.0;
+
+function mergeFlatTips(loop: number[], pen: [number, number], scaleAt: (x: number, y: number) => number): number[] {
+  const n = loop.length / 2;
+  if (n < 6) return loop;
+  const drop = new Uint8Array(n);
+  const cornerAt = new Map<number, [number, number]>();
+  for (const [s, e] of straightRuns(loop, STRAIGHT_SPREAD, 2)) {
+    const end = (e + 1) % n;
+    const before = (s + n - 1) % n;
+    // Only a notch (a turn the way the winding does not go, with the ink on
+    // the loop's left) is a tip; a rounded shoulder or the end of a stroke
+    // turns the other way and keeps its shape.
+    const turn = angleGap(edgeAngle(loop, end), edgeAngle(loop, before));
+    if (turn < TIP_TURN) continue;
+    // The run's length where the font drew it, against the stroke's thickness
+    // along it.
+    let arc = 0;
+    for (let v = s; ; v = (v + 1) % n) {
+      const j = (v + 1) % n;
+      arc += Math.hypot(loop[2 * j] - loop[2 * v], loop[2 * j + 1] - loop[2 * v + 1]);
+      if (v === e) break;
+    }
+    const mx = (loop[2 * s] + loop[2 * e]) / 2, my = (loop[2 * s + 1] + loop[2 * e + 1]) / 2;
+    const angle = edgeAngle(loop, s);
+    const thickness = Math.hypot(pen[0] * Math.cos(angle), pen[1] * Math.sin(angle));
+    if (arc / Math.max(scaleAt(mx, my), 0.5) >= TIP_MAX * thickness) continue;
+    const corner = lineIntersection(loop, before, end);
+    for (let v = s; ; v = (v + 1) % n) {
+      drop[v] = 1;
+      cornerAt.set(v, corner);
+      if (v === e) break;
+    }
+  }
+  const out: number[] = [];
+  const placed = new Set<[number, number]>();
+  for (let v = 0; v < n; v++) {
+    if (!drop[v]) {
+      out.push(loop[2 * v], loop[2 * v + 1]);
+      continue;
+    }
+    const corner = cornerAt.get(v)!;
+    if (!placed.has(corner)) {
+      out.push(corner[0], corner[1]);
+      placed.add(corner);
+    }
+  }
+  return out.length >= 6 ? out : loop;
+}
+
 /**
  * The outlines `loops` of a glyph drawn taller by `stretch`, each stroke
  * pulled back to the thickness a pen `pen` px across (upright strokes) and
@@ -647,8 +781,9 @@ export function restroke(loops: number[][], pen: [number, number], stretch: Stro
   const [across, tall] = pen;
   const corner = CORNER_SIZE * Math.min(across, tall);
   return loops.map(loop => {
-    const kept = simplifyKeep(loop, tolerance);
-    const points = sharpenCorners(loop, kept, corner);
+    const dense = mergeFlatTips(loop, pen, (x, y) => stretch(y, 1, 1));
+    const kept = simplifyKeep(dense, tolerance);
+    const points = sharpenCorners(dense, kept, corner);
     const move = (nx: number, ny: number, x: number, y: number) => {
       const width = Math.hypot(across * nx, tall * ny);
       return (Math.hypot(across * nx, stretch(y, ny, width) * tall * ny) - width) / 2;
@@ -1065,7 +1200,26 @@ export function spaceRows(loops: number[][], lands: Float64Array): { loops: numb
     if (Math.abs(down) < 0.5) return land(from + 0.5) - land(from - 0.5);
     return (land(from + down) - land(from)) / down;
   };
-  return { loops: loops.map(loop => loop.map((v, i) => i % 2 ? land(v) : v)), stretch };
+  // The rows grow by different amounts, which bends a straight piece of the
+  // font (the side of a 4, a bar); pieces that ran straight are put back on
+  // the line between their mapped ends.
+  const mapped = loops.map(loop => {
+    const out = loop.map((v, i) => i % 2 ? land(v) : v);
+    const n = loop.length / 2;
+    for (const [s, e] of straightRuns(loop, STRAIGHT_SPREAD, STRAIGHT_MIN)) {
+      if (chordStray(loop, s, e) > STRAIGHT_STRAY) continue;
+      const end = (e + 1) % n;
+      const ax = out[2 * s], ay = out[2 * s + 1], bx = out[2 * end], by = out[2 * end + 1];
+      const count = (end - s + n) % n;
+      for (let t = 1; t < count; t++) {
+        const v = (s + t) % n;
+        out[2 * v] = ax + (bx - ax) * t / count;
+        out[2 * v + 1] = ay + (by - ay) * t / count;
+      }
+    }
+    return out;
+  });
+  return { loops: mapped, stretch };
 }
 
 /**
