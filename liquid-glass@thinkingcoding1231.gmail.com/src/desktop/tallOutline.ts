@@ -165,6 +165,8 @@ interface Work extends OutlineNode {
   move?: (q: Work) => Vec;
   width?: number;
   across?: Vec;
+  // For the cut across the end of a bar: how the piece on each side of the bar moves points of the cut.
+  cut?: Map<Work, (q: Work) => Vec>;
 }
 
 // The pieces of `loops` sorted into square cells `cell` px wide, for how far a point is from the outline: the
@@ -376,8 +378,41 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
         q.flat = true;
         q.short = false;
       }
-      p.move ??= q => place(q.x, q.y, down, width);
+      const move = (p.move ??= q => place(q.x, q.y, down, width));
+      // The cut across the end of a bar stays square and with the bar, past any rounding at its corners: each
+      // side of the bar tells how the end of the cut beside it moves.
+      const along = [p.x - a.x, p.y - a.y], flatLen = Math.hypot(...along);
+      for (const dir of [1, -1]) {
+        let j = dir > 0 ? i : i - 1, run = 0;
+        for (let steps = 0; steps < n / 2; steps++, j += dir) {
+          const piece = loop[(((dir > 0 ? j + 1 : j) % n) + n) % n];
+          if (piece.flat || piece.move || !piece.line) break;
+          const prev = start.get(piece)!;
+          const len = Math.hypot(piece.x - prev.x, piece.y - prev.y);
+          if (len < SHORT * pen && (run += len) < 0.5 * pen) continue;
+          if (Math.abs((piece.x - prev.x) * along[0] + (piece.y - prev.y) * along[1]) < 0.3 * len * flatLen) {
+            (piece.cut ??= new Map()).set(dir > 0 ? prev : piece, move);
+          }
+          break;
+        }
+      }
     });
+  }
+  for (const loop of work) {
+    for (const p of loop) {
+      if (!p.cut) continue;
+      const a = start.get(p)!;
+      const m0 = p.cut.get(a), m1 = p.cut.get(p);
+      p.cut = undefined;
+      if (!m0 || !m1) continue;
+      const d0 = m0(a), d1 = m1(p);
+      const q0: Vec = [a.x + d0[0], a.y + d0[1]], q1: Vec = [p.x + d1[0], p.y + d1[1]];
+      const ex = p.x - a.x, ey = p.y - a.y, l2 = ex * ex + ey * ey;
+      p.move = q => {
+        const f = ((q.x - a.x) * ex + (q.y - a.y) * ey) / l2;
+        return [q0[0] + (q1[0] - q0[0]) * f - q.x, q0[1] + (q1[1] - q0[1]) * f - q.y];
+      };
+    }
   }
 
   // Where a straight stroke comes into a bar, the inside corner of the join stays on the bar where it was, so
@@ -738,7 +773,7 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
       const t = ((q[0] - p[0]) * d2[1] - (q[1] - p[1]) * d2[0]) / cross;
       const corner0: Vec = [p[0] + d1[0] * t, p[1] + d1[1] * t];
       if (Math.hypot(corner0[0] - result[li][i][0], corner0[1] - result[li][i][1]) > (loop[i].line ? 5 : 1) * pen) continue;
-      const before = result[li].slice(i, last + 1);
+      const before = [...Array(last - i + 1)].map((_, k) => result[li][at(i + k)]);
       for (let k = i; k <= last; k++) result[li][at(k)] = [corner0[0] + loop[at(k)].x - e.x, corner0[1] + loop[at(k)].y - e.y];
       // Not where a piece beside it would turn round, nor where the moved pieces would cut through another part
       // of the glyph.

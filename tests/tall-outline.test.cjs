@@ -72,3 +72,18 @@ test('made taller from its outline, a ring keeps its width all round', () => {
   assert.ok(Math.abs(left - 10) < 0.8, `left ${left}`);
   assert.ok(Math.abs(run(grown, w, 100.5, row + 0.5, 0, 0.25) - 10) < 0.8, 'bottom');
 });
+
+test('made taller from its outline, the cuts across the ends of a wide bar move square with both its edges', () => {
+  const [w, h] = [200, 400];
+  // A bar 120 px long and 30 px thick, its end cuts longer than SHORT pens.
+  const bar = [[corner(30, 20), corner(150, 20), corner(150, 50), corner(30, 50)]];
+  const alpha = fill(bar, w, h);
+  const p = points(tall.growOutline(bar, alpha, w, h, [20, 20], even(110, 3))[0]);
+  // Both cuts stay upright and as long as the bar is thick; the bar's middle sits where the stretch puts it.
+  for (const [top, bottom] of [[p[0], p[3]], [p[1], p[2]]]) {
+    assert.ok(Math.abs(bottom[0] - top[0]) < 0.05, JSON.stringify(p));
+    assert.ok(Math.abs(bottom[1] - top[1] - 30) < 0.1, JSON.stringify(p));
+    assert.ok(Math.abs((top[1] + bottom[1]) / 2 + 115) < 0.1, JSON.stringify(p));
+  }
+  assert.ok(Math.abs(p[0][0] - 30) < 0.05 && Math.abs(p[1][0] - 150) < 0.05, JSON.stringify(p));
+});
