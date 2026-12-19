@@ -106,7 +106,7 @@ for (const [file, name] of [['uiManager.js', 'UIManager'], ['notificationManager
     manager._styledActors = new Map(); manager._hoverSignals = new Map();
     manager._pendingBackdropRoots = new Set(); manager._backdropRefreshId = 0;
     manager._backdropColored = new Set();
-    Object.assign(manager, { _backdropColors: new Map(), _backdropSignals: new Map(),
+    Object.assign(manager, { _backdrops: new Map(), _backdropSignals: new Map(),
       _sampleColors: new Map(), _dirtyBackdropRoots: new Set(), _adaptiveGeneration: 0 });
     manager._adaptiveConfig = config;
     const actor = new Actor(); const original = actor.style;

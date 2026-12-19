@@ -1,0 +1,2 @@
+.quick-toggle { background-color: rgba(255, 255, 255, 0.7); color: #363636; }
+.quick-toggle:checked { background-color: #3584e4; color: #ffffff; }

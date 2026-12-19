@@ -7,7 +7,7 @@ import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import { BackdropGlass } from './rendering/backdropGlass.js';
 import { ContentLens } from './rendering/pipelines.js';
-import { StageContrastSampler, AdaptiveContrastConfig, sanitizeColorPreference } from './contrastSampler.js';
+import { StageContrastSampler, AdaptiveContrastConfig, sanitizeColorPreference, translucentBackgrounds } from './contrastSampler.js';
 import { LayoutOpaqueActor, ensureGlassAllocated, isActorValid, resolveMonitorGeometry, getAllocatedSize, getTransformedRect, placeScreenGlass, resolveGlassOrigin, applyGlassScale, GLASS_SHADOW_MAX_RADIUS, setPositionIfChanged, setScaleIfChanged, buttonCapsuleRect } from './actors.js';
 import { MENU_NO_ANIMATION } from './shellVersion.js';
 import { BarGrowth, menuGrowthHost } from './barGrowth.js';
@@ -148,7 +148,8 @@ export class QuickSettingsManager {
     _adaptiveTimerId;
     _adaptiveInFlight;
     _styledActors;
-    _backdropColors = new Map();
+    // What each text sits on inside the menu: an opaque background's color, or translucent ones the glass shows through.
+    _backdrops = new Map();
     _backdropSignals = new Map();
     _sampleColors = new Map();
     _dirtyBackdropRoots = new Set();
@@ -1124,7 +1125,8 @@ export class QuickSettingsManager {
 
     // Text sitting on an opaque backdrop of its own (a row's highlight, an
     // expanded section) takes its color from that backdrop instead of the
-    // sample; see _watchBackdrop().
+    // sample, and text on a translucent one (a theme's pale toggle) from that
+    // backdrop over the glass; see _watchBackdrop().
     _applyAdaptiveColorMap(colorMap, skipAnimations = false) {
         if (!colorMap || colorMap.size === 0)
             return;
@@ -1132,13 +1134,24 @@ export class QuickSettingsManager {
         // One timestamp for the whole map, so the toggles flip together.
         const batchStart = GLib.get_monotonic_time();
         for (const [actor, color] of colorMap.entries()) {
-            if (!this._backdropColors.has(actor)) {
+            let backdrop = this._backdrops.get(actor);
+            if (!backdrop) {
                 this._watchBackdrop(actor);
-                this._backdropColors.set(actor, this._contrastSampler._backdropColorFor(actor, this._adaptiveConfig, this.menu.actor));
+                backdrop = this._backdropOf(actor);
+                this._backdrops.set(actor, backdrop);
             }
-            const backdrop = this._backdropColors.get(actor);
-            this._setActorColor(actor, backdrop ?? color, backdrop !== null || skipAnimations, batchStart);
+            this._setActorColor(actor, this._ownColor(backdrop) ?? color, backdrop.color !== null || skipAnimations, batchStart);
         }
+    }
+
+    // Reads theme nodes, so only when the text is first colored or restyled.
+    _backdropOf(actor) {
+        const color = this._contrastSampler._backdropColorFor(actor, this._adaptiveConfig, this.menu.actor);
+        return { color, layers: color ? null : translucentBackgrounds(actor, this.menu.actor) };
+    }
+
+    _ownColor(backdrop) {
+        return backdrop.color ?? (backdrop.layers ? this._contrastSampler.colorThrough(backdrop.layers, this._adaptiveConfig) : null);
     }
 
     // Watches the text's ancestors, whose restyles can change its backdrop.
@@ -1157,7 +1170,7 @@ export class QuickSettingsManager {
                     }),
                     holder.connect('destroy', () => {
                         this._backdropSignals.delete(holder);
-                        this._backdropColors.delete(holder);
+                        this._backdrops.delete(holder);
                         this._sampleColors.delete(holder);
                         this._dirtyBackdropRoots.delete(holder);
                     }),
@@ -1183,9 +1196,9 @@ export class QuickSettingsManager {
             for (const [actor, fallback] of this._sampleColors) {
                 for (let node = actor; node; node = node.get_parent()) {
                     if (dirty.has(node)) {
-                        const color = this._contrastSampler._backdropColorFor(actor, this._adaptiveConfig, this.menu.actor);
-                        this._backdropColors.set(actor, color);
-                        this._setActorColor(actor, color ?? fallback, true);
+                        const backdrop = this._backdropOf(actor);
+                        this._backdrops.set(actor, backdrop);
+                        this._setActorColor(actor, this._ownColor(backdrop) ?? fallback, true);
                         break;
                     }
                     if (node === this.menu.actor)
@@ -1206,7 +1219,7 @@ export class QuickSettingsManager {
                 actor.disconnect(id);
         }
         this._backdropSignals.clear();
-        this._backdropColors.clear();
+        this._backdrops.clear();
         this._sampleColors.clear();
         this._dirtyBackdropRoots.clear();
     }

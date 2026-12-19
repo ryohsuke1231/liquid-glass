@@ -390,6 +390,40 @@ export function backdropLuminance(actor: Clutter.Actor, root: Clutter.Actor | nu
   return null;
 }
 
+// The translucent theme backgrounds between a text and its root, nearest first, as luminance and alpha.
+export type BackgroundLayers = { luminance: number, alpha: number }[];
+
+/**
+ * The translucent theme backgrounds the glass shows through under `actor`, or null when there are none or an opaque
+ * one covers the glass (backdropLuminance()'s case). Themes such as WhiteSur give the quick settings toggles a pale
+ * pill, which the glass behind them says nothing about. Reads theme nodes: for a style change, not every round.
+ */
+export function translucentBackgrounds(actor: Clutter.Actor, root: Clutter.Actor | null = null): BackgroundLayers | null {
+  const layers: BackgroundLayers = [];
+  let node: any = actor;
+  for (let depth = 0; node && depth < BACKDROP_SEARCH_DEPTH; depth++) {
+    const color = node.get_theme_node?.().get_background_color();
+    if (color && color.alpha >= BACKDROP_COVERS_GLASS_ALPHA) return null;
+    if (color && color.alpha > 0)
+      layers.push({ luminance: _luminanceFromRgb(color.red, color.green, color.blue), alpha: color.alpha / 255 });
+    if (root && node === root) break;
+    node = node.get_parent();
+  }
+  return layers.length > 0 ? layers : null;
+}
+
+// `layers` over the glass's `luminance`, blended in sRGB-encoded values as the GPU blends them.
+export function luminanceThrough(layers: BackgroundLayers, luminance: number): number {
+  const encode = (l: number) => {
+    const n = _clamp(l, 0, 1);
+    return n <= 0.0031308 ? n * 12.92 : 1.055 * Math.pow(n, 1 / 2.4) - 0.055;
+  };
+  let encoded = encode(luminance);
+  for (let i = layers.length - 1; i >= 0; i--)
+    encoded = layers[i].alpha * encode(layers[i].luminance) + (1 - layers[i].alpha) * encoded;
+  return _srgbToLinear(encoded * 255);
+}
+
 export type SampleRect = { x: number, y: number, width: number, height: number };
 
 function _visibleTargets(actors: Clutter.Actor[]): { targets: Clutter.Actor[], rects: SampleRect[] } {
@@ -461,6 +495,8 @@ export class StageContrastSampler {
   private _lastRawLuma: number | null = null;
   private _lastRect: { x: number; y: number; width: number; height: number } | null = null;
   private _lastDecided: string | null = null;
+  // The glass's luminance the last merged decision measured, for text on a translucent background of its own.
+  lastMeasured: number | null = null;
   // The caller's paint counter after the last capture, and the rects and
   // configuration it measured; see chooseColorsForActors().
   private _unchangedSignature: number | null = null;
@@ -669,6 +705,12 @@ export class StageContrastSampler {
     return this.decideTextColor(backdrop.luminance, { ...config, samplePerElement: true });
   }
 
+  // The color for text on `layers` over the glass as last measured, decided on its own; null before a measurement.
+  colorThrough(layers: BackgroundLayers, config: typeof AdaptiveContrastConfig): string | null {
+    if (this.lastMeasured === null) return null;
+    return this.decideTextColor(luminanceThrough(layers, this.lastMeasured), { ...config, samplePerElement: true });
+  }
+
   /**
    * @param paintSignature Optional counter that advances whenever the glass
    *   under the text is painted. Anything that changes under the text
@@ -760,6 +802,7 @@ export class StageContrastSampler {
       this.invalidate();
       return result;
     }
+    this.lastMeasured = luma;
     const inHold = this._lastIsBright !== null && this._inSettleHold();
     const color = this.decideTextColor(luma, config);
     const converged = this._lastLuma !== null && Math.abs(this._lastLuma - _clamp(luma, 0, 1)) < 0.01;

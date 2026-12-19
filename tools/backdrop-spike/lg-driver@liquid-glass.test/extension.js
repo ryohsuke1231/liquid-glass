@@ -34,7 +34,8 @@
 //              widgetflicker, every on-screen frame of the weather card while menus, a banner, the OSD and the
 //              launcher come and go (LG_DRV_PRELUDE=windowfirst,window,reenable for what the session went
 //              through first, LG_DRV_OFFSTAGE=all|away|record for off-screen stage paints meanwhile,
-//              LG_DRV_WIDGET_POSITION, LG_DRV_ROUNDS); dockdrag, the first favorite dragged past the second
+//              LG_DRV_WIDGET_POSITION, LG_DRV_ROUNDS); qspale, the quick settings text on a theme's pale
+//              translucent toggles (see _qsPale()); dockdrag, the first favorite dragged past the second
 //              with the glass on, with each part that draws on the dock's icons, and off (LG_FAVORITES with three
 //              apps); resume, the screens blanked and the monitors configured
 //              again five times, as on resume, with the paint time and the glasses compared;
@@ -3506,6 +3507,33 @@ export default class LgDriver extends Extension {
     this._dockBarButtons = before;
   }
 
+  // Quick Settings with adaptive text over a dark wallpaper, under a shell theme whose toggles are pale and
+  // translucent as WhiteSur's (LG_DRV_SHELL_THEME=tools/backdrop-spike/fixtures/pale-toggles.css,
+  // LG_DRV_WALLPAPER=tools/backdrop-spike/fixtures/dark.png): the text on an unchecked toggle has to read against the
+  // toggle, not the wallpaper behind the glass.
+  async _qsPale(settings, m) {
+    settings.set_boolean('quick-settings-enable-adaptive-text-color', true);
+    await sleep(1000);
+    const qs = Main.panel.statusArea.quickSettings.menu;
+    qs.open(false);
+    await sleep(4000);
+    const toggles = findActors(qs.actor, a => a.has_style_class_name?.('quick-toggle') && a.mapped && !a.checked);
+    const rows = toggles.map(toggle => {
+      const label = findActors(toggle, a => a instanceof St.Label && a.text && a.mapped)[0];
+      const bg = toggle.get_theme_node().get_background_color();
+      const fg = label?.get_theme_node().get_foreground_color();
+      const luma = c => (0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue) / 255;
+      return { text: label?.text, bg: `${bg.red},${bg.green},${bg.blue},${bg.alpha}`, fg: fg ? Math.round(luma(fg) * 100) : null };
+    });
+    // Text over a pale toggle has to be the dark one.
+    const pale = rows.filter(r => Number(r.bg.split(',')[3]) >= 100 && Number(r.bg.split(',')[0]) > 200);
+    const ok = pale.length > 0 && pale.every(r => r.fg !== null && r.fg < 50);
+    log(`qspale: ${JSON.stringify(rows)} ${ok ? 'OK' : 'NG'}`);
+    await shot('qspale', [m.x, m.y, m.width, m.height]);
+    qs.close(false);
+    await sleep(800);
+  }
+
   // Dragging the first favorite in the dock past the second puts it after it, with Liquid Glass on and off.
   async _dockDrag(settings, m) {
     settings.set_boolean('dock-attach-to-edge', true);
@@ -4808,6 +4836,8 @@ export default class LgDriver extends Extension {
       await this._nanRelay(settings);
     if (parts.includes('notifstack'))
       await this._notifStack();
+    if (parts.includes('qspale'))
+      await this._qsPale(settings, m);
     if (parts.includes('dockdrag'))
       await this._dockDrag(settings, m);
     if (parts.includes('resume'))
