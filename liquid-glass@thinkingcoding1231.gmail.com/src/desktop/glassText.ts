@@ -12,6 +12,7 @@ import PangoCairo from 'gi://PangoCairo';
 import Cairo from 'cairo';
 
 import { TrueTypeFont, traceGlyph, bundledFontFile } from './fonts.js';
+import { glyphOutline, growOutline, type OutlineNode, type RowMap } from './tallOutline.js';
 import { decodePng } from '../imaging.js';
 
 // Glyphs are drawn this many times larger and their fields scaled down, for
@@ -1283,6 +1284,11 @@ export interface TextFace {
   digitBand(): [number, number];
   /** Fills `text` on `cr` at `scale` times the size, the line's top left at the origin. */
   draw(cr: any, text: string, scale: number): void;
+  /**
+   * The outline of `ch` drawn as draw() does, `stretch` times as wide; only for a font whose outlines are
+   * read from its file.
+   */
+  outline?(ch: string, scale: number, stretch: number): OutlineNode[][] | null;
 }
 
 function layoutFor(cr: any, font: Pango.FontDescription, text: string): Pango.Layout {
@@ -1382,6 +1388,8 @@ export function fileFace(font: TrueTypeFont, size: number): TextFace {
       }
       cr.fill();
     },
+    outline: (ch, scale, stretch) => glyphOutline(font.glyph(ch.codePointAt(0)!), unit * scale, stretch,
+      font.ascender * unit * scale, font.unitsPerEm),
   };
 }
 
@@ -1429,6 +1437,7 @@ export function mixedFace(own: TrueTypeFont, face: TextFace, fallback: TextFace)
     },
     advance: text => runs(text).reduce((sum, run) => sum + run.face.advance(run.text), 0),
     digitBand: () => face.digitBand(),
+    outline: (ch, scale, stretch) => faceFor(ch) === face ? face.outline?.(ch, scale, stretch) ?? null : null,
     draw: (cr, text, scale) => {
       let pen = 0;
       for (const run of runs(text)) {
@@ -1640,6 +1649,8 @@ export class GlyphFields {
     const both = await this._tallness();
     const t = both && (ch === ':' ? both.colon : both.digits);
     const tall = t && scaledTall(t, SUPERSAMPLE, t.pen);
+    const outline = tall && ch !== ':' ? this._face.outline?.(ch, SUPERSAMPLE, this.stretch) : null;
+    if (tall && outline?.length) return this._grownGlyph(outline, tall);
     // The colon's dots are not stretched and drawn back to a dot's thickness,
     // which leaves a traced outline with corners on them: each is drawn as the
     // font has it and moved to where the even stretch takes its middle.
@@ -1696,6 +1707,71 @@ export class GlyphFields {
     await this.pause();
     const field = downsample({ data: signed, width, height }, SUPERSAMPLE);
     return { ...field, originX: big.originX / SUPERSAMPLE, originY: originY / SUPERSAMPLE };
+  }
+
+  // The field of a glyph made taller from its font's own outline (see tallOutline.ts), `tall` in px at
+  // SUPERSAMPLE times the size.
+  private async _grownGlyph(outline: OutlineNode[][], tall: Tallness): Promise<GlyphField> {
+    const [top, baseline] = this._band.map(v => v * SUPERSAMPLE);
+    const pens = tall.pen;
+    const pen = pens[1];
+    const band = baseline - top;
+    const ys = outline.flat().map(p => p.y), xs = outline.flat().map(p => p.x);
+    let inkTop = Math.min(...ys), inkBottom = Math.max(...ys);
+    // A round digit reaches past the band where a flat one stops at it; made taller as they are, the
+    // round ones would stand out by the stretched difference. A glyph that spans the band (a digit, not
+    // a lower-case letter) is fitted to it.
+    const near = 0.15 * band;
+    const spans = Math.abs(inkTop - top) < near && Math.abs(inkBottom - baseline) < near;
+    if (spans) {
+      const scale = (band - pen) / (inkBottom - inkTop - pen);
+      const mid = (top + baseline) / 2, own = (inkTop + inkBottom) / 2;
+      for (const loop of outline) {
+        for (const p of loop) p.y = mid + (p.y - own) * scale;
+      }
+      inkTop = top;
+      inkBottom = baseline;
+    }
+    const margin = this.range * SUPERSAMPLE + Math.max(...pens);
+    const block = (v: number) => Math.floor(v / SUPERSAMPLE) * SUPERSAMPLE;
+    const x0 = block(Math.min(...xs) - margin), y0 = block(Math.min(inkTop, top) - margin);
+    const width = Math.ceil((Math.max(...xs) + margin - x0) / SUPERSAMPLE) * SUPERSAMPLE;
+    const height = Math.ceil((tallY(tall, Math.max(inkBottom, baseline)) + margin - y0) / SUPERSAMPLE) * SUPERSAMPLE;
+    const loops = outline.map(loop => loop.map(p => ({ ...p, x: p.x - x0, y: p.y - y0 })));
+    const alpha = fillOutlines(loops.map(loop => loop.flatMap(p => [p.x, p.y])), width, height);
+    await this.pause();
+    // The middles of the top and bottom strokes land where the taller band puts them.
+    const first = top - y0 + pen / 2, last = baseline - y0 - pen / 2;
+    let rows: RowMap;
+    if (tall.even) {
+      const k = (tallY(tall, baseline) - top - pen) / (last - first);
+      rows = { at: y => first + (y - first) * k, slope: () => k };
+    } else {
+      const topRow = Math.round(top - y0);
+      const shares = rowShares(alpha, width, topRow, Math.min(Math.round(baseline - y0), height - 1));
+      const lands = rowLandings(height, topRow, shares, tall.extra);
+      const row = (y: number) => Math.min(Math.max(Math.floor(y), 0), height - 1);
+      rows = {
+        at: y => lands[row(y)] + (lands[row(y) + 1] - lands[row(y)]) * (y - row(y)),
+        slope: y => lands[row(y) + 1] - lands[row(y)],
+      };
+    }
+    const grown = growOutline(loops, alpha, width, height, pens, rows);
+    if (spans) {
+      // A top or bottom stroke thicker than the pen keeps its width and so ends short of the band; the
+      // whole glyph is fitted to it, which changes its strokes by far less than a pixel.
+      const ys = grown.flatMap(loop => loop.filter((_, i) => i % 2));
+      const y1 = Math.min(...ys), y2 = Math.max(...ys);
+      const to1 = top - y0, to2 = tallY(tall, baseline) - y0;
+      for (const loop of grown) {
+        for (let i = 1; i < loop.length; i += 2) loop[i] = to1 + (loop[i] - y1) * (to2 - to1) / (y2 - y1);
+      }
+    }
+    await this.pause();
+    const signed = signedDistances(fillOutlines(grown, width, height), width, height);
+    await this.pause();
+    const field = downsample({ data: signed, width, height }, SUPERSAMPLE);
+    return { ...field, originX: -x0 / SUPERSAMPLE, originY: -y0 / SUPERSAMPLE };
   }
 
   /**
