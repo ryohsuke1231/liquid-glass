@@ -8,7 +8,7 @@ import Meta from 'gi://Meta';
 import { BackdropGlass } from './rendering/backdropGlass.js';
 import { ContentLens } from './rendering/pipelines.js';
 import { StageContrastSampler, AdaptiveContrastConfig, sanitizeColorPreference } from './contrastSampler.js';
-import { LayoutOpaqueActor, ensureGlassAllocated, isActorValid, resolveMonitorGeometry, getAllocatedSize, getTransformedRect, placeScreenGlass, resolveGlassOrigin, applyGlassScale, GLASS_SHADOW_MAX_RADIUS, setPositionIfChanged, setScaleIfChanged } from './actors.js';
+import { LayoutOpaqueActor, ensureGlassAllocated, isActorValid, resolveMonitorGeometry, getAllocatedSize, getTransformedRect, placeScreenGlass, resolveGlassOrigin, applyGlassScale, GLASS_SHADOW_MAX_RADIUS, setPositionIfChanged, setScaleIfChanged, buttonCapsuleRect } from './actors.js';
 import { MENU_NO_ANIMATION } from './shellVersion.js';
 import { BarGrowth, menuGrowthHost } from './barGrowth.js';
 // Room around the glass rect for the shader's edge effects.
@@ -1608,18 +1608,7 @@ export class QuickSettingsManager {
             ? opener : this.menu?.sourceActor ?? Main.panel.statusArea.quickSettings;
         if (!source || !isActorValid(source) || !source.mapped)
             return null;
-        const actor = source;
-        const [x, y] = actor.get_transformed_position();
-        const [w, h] = actor.get_transformed_size();
-        if (!Number.isFinite(x) || !Number.isFinite(y) || !(w >= 1) || !(h >= 1))
-            return null;
-        const node = actor.get_theme_node();
-        const [sx, sy] = actor.get_transformed_size().map((v, i) => v / Math.max(i ? actor.height : actor.width, 1));
-        const left = node.get_border_width(St.Side.LEFT) * sx, right = node.get_border_width(St.Side.RIGHT) * sx;
-        const top = node.get_border_width(St.Side.TOP) * sy, bottom = node.get_border_width(St.Side.BOTTOM) * sy;
-        if (w - left - right < 1 || h - top - bottom < 1)
-            return [x, y, w, h];
-        return [x + left, y + top, w - left - right, h - top - bottom];
+        return buttonCapsuleRect(source);
     }
 
     // Where the menu's items are at rest: their stage rect without the
