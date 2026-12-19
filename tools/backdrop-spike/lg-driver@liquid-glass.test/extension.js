@@ -34,7 +34,8 @@
 //              widgetflicker, every on-screen frame of the weather card while menus, a banner, the OSD and the
 //              launcher come and go (LG_DRV_PRELUDE=windowfirst,window,reenable for what the session went
 //              through first, LG_DRV_OFFSTAGE=all|away|record for off-screen stage paints meanwhile,
-//              LG_DRV_WIDGET_POSITION, LG_DRV_ROUNDS);
+//              LG_DRV_WIDGET_POSITION, LG_DRV_ROUNDS); resume, the screens blanked and the monitors configured
+//              again five times, as on resume, with the paint time and the glasses compared;
 //              $LG_DRV_SETTINGS_DUMP (a dconf dump), $LG_DRV_ICON_THEME and $LG_DRV_SHELL_THEME (a
 //              gnome-shell.css) set up the session first
 //   dhruva     the dock scenario on a Dhruva dock, then its icons magnified under the
@@ -3503,6 +3504,69 @@ export default class LgDriver extends Extension {
     this._dockBarButtons = before;
   }
 
+  // What a laptop goes through on resume, several times over: the screens blank and come back, and the monitors
+  // are configured again. The paint time with a window redrawing under the glass, and the glasses on the stage,
+  // must be what they were before.
+  async _resume(settings, m) {
+    settings.set_boolean('enable-desktop-widgets', true);
+    settings.set_boolean('enable-glass-clock', true);
+    const app = await this._spawn(['gjs', '-m', `${this.path}/ticker-app.js`], 'lgdrv-ticker');
+    app?.win.move_resize_frame(false, m.x + 40, m.y + 40, 500, 300);
+    const dateMenu = Main.panel.statusArea.dateMenu.menu;
+    const measure = async () => {
+      dateMenu.open(false);
+      await sleep(1500);
+      let start = 0, total = 0, frames = 0;
+      const ids = [
+        global.stage.connect('before-paint', () => { start = GLib.get_monotonic_time(); }),
+        global.stage.connect('after-paint', () => { total += GLib.get_monotonic_time() - start; frames++; }),
+      ];
+      // The menu's glass is redrawn with the ticking window under it.
+      const tick = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => { dateMenu.actor.queue_redraw(); return GLib.SOURCE_CONTINUE; });
+      await sleep(3000);
+      GLib.Source.remove(tick);
+      for (const id of ids) global.stage.disconnect(id);
+      dateMenu.close(false);
+      await sleep(800);
+      return { frames, paintUs: Math.round(total / Math.max(frames, 1)), glasses: this._leftovers().length };
+    };
+    // The shell owns this service itself, so the call cannot wait on the main loop.
+    const displayConfig = mode => new Promise((resolve, reject) => Gio.DBus.session.call('org.gnome.Mutter.DisplayConfig',
+      '/org/gnome/Mutter/DisplayConfig', 'org.freedesktop.DBus.Properties', 'Set',
+      new GLib.Variant('(ssv)', ['org.gnome.Mutter.DisplayConfig', 'PowerSaveMode', new GLib.Variant('i', mode)]),
+      null, Gio.DBusCallFlags.NONE, 5000, null, (bus, res) => {
+        try {
+          resolve(bus.call_finish(res));
+        } catch (e) {
+          reject(e);
+        }
+      }));
+    await sleep(3000);
+    const before = await measure();
+    const manager = global.backend.get_monitor_manager();
+    let changes = 0;
+    const modeId = manager.connect('power-save-mode-changed', () => changes++);
+    let blanked = 'ok';
+    for (let i = 0; i < 5; i++) {
+      try {
+        await displayConfig(3);
+        await sleep(1500);
+        await displayConfig(0);
+      } catch (e) {
+        blanked = `${e.message}`;
+      }
+      global.backend.get_monitor_manager().emit('monitors-changed');
+      await sleep(1500);
+    }
+    manager.disconnect(modeId);
+    blanked += ` changes=${changes}`;
+    await sleep(2000);
+    const after = await measure();
+    const ok = after.glasses === before.glasses && after.paintUs < before.paintUs * 1.5 + 500 && after.frames >= before.frames * 0.7;
+    log(`resume: power save ${blanked}; before ${JSON.stringify(before)} after ${JSON.stringify(after)} ${ok ? 'OK' : 'NG'}`);
+    app?.proc.force_exit();
+  }
+
   // The pointer on the dock: an app's name grows out of the dock's glass, and an app with a window shows its
   // window previews in place of its name; both go when the pointer leaves.
   async _dockHover(settings, m) {
@@ -4667,6 +4731,8 @@ export default class LgDriver extends Extension {
       await this._nanRelay(settings);
     if (parts.includes('notifstack'))
       await this._notifStack();
+    if (parts.includes('resume'))
+      await this._resume(settings, m);
     if (parts.includes('widgetflicker'))
       await this._widgetFlicker(settings, m);
     // Everything switched on, the launcher open: disabling has to leave nothing.
