@@ -27,10 +27,11 @@ test('made taller from its outline, an L keeps its stem and foot widths, its edg
   const grown = tall.growOutline(L, alpha, w, h, [10, 8], even(116, 3));
   const p = points(grown[0]);
   assert.equal(p.length, 6);
-  // The foot stays where its middle is, 8 px tall and flat; the stem keeps its 10 px.
-  assert.ok(Math.abs(p[3][1] - 112) < 1e-6 && Math.abs(p[4][1] - 120) < 1e-6, JSON.stringify(p));
-  assert.ok(Math.abs(p[2][1] - p[3][1]) < 1e-6, 'the inner corner is where the foot meets the stem');
-  assert.ok(Math.abs(p[1][0] - p[0][0] - 10) < 1e-6 && Math.abs(p[2][0] - p[1][0]) < 1e-6, JSON.stringify(p));
+  // The foot stays where its middle is, 8 px tall and flat (to the hundredth of a px it is measured to); the stem
+  // keeps its 10 px.
+  assert.ok(Math.abs(p[3][1] - 112) < 0.01 && Math.abs(p[4][1] - 120) < 0.01, JSON.stringify(p));
+  assert.ok(Math.abs(p[2][1] - p[3][1]) < 0.01, 'the inner corner is where the foot meets the stem');
+  assert.ok(Math.abs(p[1][0] - p[0][0] - 10) < 0.01 && Math.abs(p[2][0] - p[1][0]) < 0.01, JSON.stringify(p));
   // The top of the stem, a pen's height of flat stroke, rises by the stretch of what lies between.
   assert.ok(Math.abs(p[0][1] - (116 - 3 * (116 - 24) - 4)) < 1e-6, String(p[0][1]));
 });
