@@ -12,7 +12,8 @@
 #                     (e.g. "dash-max-icon-size 56;apply-custom-theme true")
 #   LG_EXTRA_EXTENSIONS  more UUIDs from ~/.local/share/gnome-shell/extensions or
 #                        /usr/share/gnome-shell/extensions to enable (e.g.
-#                        blur-my-shell@aunetx, ding@rastersoft.com), space separated
+#                        blur-my-shell@aunetx, ding@rastersoft.com) or absolute paths to an extension's
+#                        folder named after its UUID, space separated
 #   LG_FAVORITES      the dock's favorite-apps, a GVariant list (e.g. "['kitty.desktop']")
 #   LG_BENCH=1        also enable tools/perf/lg-bench@liquid-glass.test
 #   LG_SHELL_TIMEOUT  seconds before the shell is killed (default: 180)
@@ -52,6 +53,7 @@ fi
 for uuid in ${LG_EXTRA_EXTENSIONS:-}; do
   src="$HOME/.local/share/gnome-shell/extensions/$uuid"
   [ -d "$src" ] || src="/usr/share/gnome-shell/extensions/$uuid"
+  case "$uuid" in /*) src="$uuid"; uuid=$(basename "$uuid") ;; esac
   cp -r "$src" "$ext/"
   extra="$extra, '$uuid'"
 done

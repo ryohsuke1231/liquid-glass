@@ -35,7 +35,11 @@
 //              launcher come and go (LG_DRV_PRELUDE=windowfirst,window,reenable for what the session went
 //              through first, LG_DRV_OFFSTAGE=all|away|record for off-screen stage paints meanwhile,
 //              LG_DRV_WIDGET_POSITION, LG_DRV_ROUNDS); qspale, the quick settings text on a theme's pale
-//              translucent toggles (see _qsPale()); dockdrag, the first favorite dragged past the second
+//              translucent toggles (see _qsPale()); places, the Places Status Indicator's menu (see _places());
+//              settle, the stage idle once a menu has opened; wsmove, a
+//              window moved to another workspace by keyboard and in the overview; bmsparts, Blur my Shell's blur
+//              turned on part by part (LG_DRV_BMS_PARTS, LG_DRV_BMS_TOPBAR for the top bar glass first;
+//              LG_DRV_TRACE_STYLE logs the top bar's inline styles here and in bms); dockdrag, the first favorite dragged past the second
 //              with the glass on, with each part that draws on the dock's icons, and off (LG_FAVORITES with three
 //              apps); resume, the screens blanked and the monitors configured
 //              again five times, as on resume, with the paint time and the glasses compared;
@@ -726,7 +730,25 @@ export default class LgDriver extends Extension {
       () => Main.messageTray.getSources().forEach(source => source.destroy()));
   }
 
+  // With $LG_DRV_TRACE_STYLE, logs the inline styles set on the top bar, with their callers.
+  _traceTopBarStyle() {
+    if (!GLib.getenv('LG_DRV_TRACE_STYLE'))
+      return;
+    const orig = St.Widget.prototype.set_style;
+    let calls = 0;
+    St.Widget.prototype.set_style = function (style) {
+      if (this !== Main.panel)
+        return orig.call(this, style);
+      calls++;
+      if (calls < 40 || calls % 500 === 0)
+        log(`set_style #${calls} len=${style?.length} = ${JSON.stringify(style?.slice(0, 160))}\n` +
+          new Error().stack.split('\n').slice(1, 6).map(l => l.replace(/@.*\//, '@')).join(' < '));
+      return orig.call(this, style);
+    };
+  }
+
   async _bmsScenario() {
+    this._traceTopBarStyle();
     const bms = Extension.lookupByUUID('blur-my-shell@aunetx');
     if (!bms) {
       log('bms: Blur my Shell is not installed');
@@ -3507,6 +3529,120 @@ export default class LgDriver extends Extension {
     this._dockBarButtons = before;
   }
 
+  // The menu of GNOME's Places Status Indicator (run-glass.sh with LG_EXTRA_EXTENSIONS set to the path of a
+  // places-menu@gnome-shell-extensions.gcampax.github.com folder): it is found among the extra top bar menus and
+  // opens with glass.
+  async _places(m) {
+    const button = Main.panel.statusArea['places-menu'];
+    if (!button) {
+      log('places: Places Status Indicator is not running');
+      return;
+    }
+    const ext = Extension.lookupByUUID(LG_UUID);
+    const pmm = ext.stateObj?._panelMenuManager ?? ext._panelMenuManager;
+    await sleep(1000);
+    button.menu.open(true);
+    await sleep(1500);
+    const attached = [...(pmm?._menus?.values() ?? [])].map(entry => entry.name);
+    const glass = findActors(Main.layoutManager.uiGroup, a => a.constructor.name.includes('Glass') && a.mapped && a.visible).length;
+    await shot('places-open', [m.x, m.y, m.width, m.height]);
+    button.menu.close(false);
+    await sleep(800);
+    const ok = attached.some(name => name.includes('places'));
+    log(`places: glass menus=${JSON.stringify(attached)} mapped glass actors=${glass} ${ok ? 'OK' : 'NG'}`);
+  }
+
+  // A window moved to the next workspace with Super+Shift+Page Down and dragged back in the overview onto the first
+  // workspace's thumbnail, with Liquid Glass on and off: where the window ends up and whether the switch animated.
+  async _wsMove(m) {
+    new Gio.Settings({schema_id: 'org.gnome.mutter'}).set_boolean('dynamic-workspaces', false);
+    new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'}).set_int('num-workspaces', 3);
+    new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).set_boolean('enable-hot-corners', false);
+    const backend = SHELL_MAJOR >= 48 ? global.stage.context.get_backend() : Clutter.get_default_backend();
+    const seat = backend.get_default_seat();
+    const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const t = () => GLib.get_monotonic_time();
+    const keys = async (...syms) => {
+      for (const k of syms) keyboard.notify_keyval(t(), k, Clutter.KeyState.PRESSED);
+      for (const k of [...syms].reverse()) keyboard.notify_keyval(t(), k, Clutter.KeyState.RELEASED);
+    };
+    let a = await this._spawn(['foot', '-o', 'colors.background=d02020', '-T', 'lgdrv-ws'], 'lgdrv-ws');
+    if (!a) return;
+    const wm = global.workspace_manager;
+    for (const on of [true, false]) {
+      if (!on) {
+        Main.extensionManager.disableExtension(LG_UUID);
+        await sleep(1500);
+        // That disabled this extension too, which closed the window it had opened.
+        a = await this._spawn(['foot', '-o', 'colors.background=d02020', '-T', 'lgdrv-ws'], 'lgdrv-ws');
+        if (!a) return;
+      }
+      wm.get_workspace_by_index(0).activate(global.get_current_time());
+      a.win.change_workspace_by_index(0, false);
+      a.win.activate(global.get_current_time());
+      await sleep(1500);
+      let animated = 0;
+      const id = global.stage.connect('after-paint', () => { if (Main.wm._workspaceAnimation?._switchData) animated++; });
+      await keys(Clutter.KEY_Super_L, Clutter.KEY_Shift_L, Clutter.KEY_Page_Down);
+      await sleep(1500);
+      global.stage.disconnect(id);
+      const keyed = `${a.win.get_workspace()?.index()}/${wm.get_active_workspace_index()} animated-frames=${animated}`;
+      await shot(`wsmove-${on ? 'on' : 'off'}-keyed`, [m.x, m.y, m.width, m.height]);
+      Main.overview.show();
+      await sleep(2000);
+      const clone = findActors(Main.layoutManager.overviewGroup, c => c.metaWindow === a.win && c.mapped)[0];
+      const thumbs = findActors(Main.layoutManager.overviewGroup, c => c.constructor.name === 'WorkspaceThumbnail' && c.mapped);
+      const target = thumbs.find(th => th.metaWorkspace?.index() === 0);
+      let dragged = 'no clone or thumbnail';
+      if (clone && target) {
+        const [cx, cy] = clone.get_transformed_position(); const [cw, ch] = clone.get_transformed_size();
+        const [tx, ty] = target.get_transformed_position(); const [tw, th] = target.get_transformed_size();
+        pointer.notify_absolute_motion(t(), cx + cw / 2, cy + ch / 2); await sleep(300);
+        pointer.notify_button(t(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED); await sleep(200);
+        for (let i = 1; i <= 20; i++) {
+          pointer.notify_absolute_motion(t(), cx + cw / 2 + (tx + tw / 2 - cx - cw / 2) * i / 20, cy + ch / 2 + (ty + th / 2 - cy - ch / 2) * i / 20);
+          await sleep(40);
+        }
+        await sleep(400);
+        pointer.notify_button(t(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        await sleep(1000);
+        dragged = `${a.win.get_workspace()?.index()}`;
+      }
+      await shot(`wsmove-${on ? 'on' : 'off'}-dragged`, [m.x, m.y, m.width, m.height]);
+      Main.overview.hide();
+      await sleep(1500);
+      const ok = keyed.startsWith('1/1') && animated > 5 && dragged === '0';
+      log(`wsmove: lg=${on} keyed window/active=${keyed} dragged-to=${dragged} ${ok ? 'OK' : 'NG'}`);
+    }
+    Main.extensionManager.enableExtension(LG_UUID);
+    await sleep(1500);
+  }
+
+  // A menu that has finished opening draws nothing more while nothing changes: the stage is painted at most a few
+  // times in two seconds once the springs have settled (with $LG_DRV_SHELL_THEME, a theme's transitions too).
+  async _settle(settings, m) {
+    settings.set_boolean('enable-quick-settings-animation', true);
+    settings.set_boolean('enable-menu-animation', true);
+    await sleep(1500);
+    const results = [];
+    for (const name of ['quickSettings', 'dateMenu']) {
+      const menu = Main.panel.statusArea[name].menu;
+      menu.open(true);
+      await sleep(3000);
+      let paints = 0;
+      const id = global.stage.connect('after-paint', () => paints++);
+      await sleep(2000);
+      global.stage.disconnect(id);
+      results.push(`${name}=${paints}`);
+      await shot(`settle-${name}`, [m.x, m.y, m.width, m.height]);
+      menu.close(true);
+      await sleep(1500);
+    }
+    const ok = results.every(r => Number(r.split('=')[1]) <= 10);
+    log(`settle: paints in 2 s after opening ${results.join(' ')} ${ok ? 'OK' : 'NG'}`);
+  }
+
   // Quick Settings with adaptive text over a dark wallpaper, under a shell theme whose toggles are pale and
   // translucent as WhiteSur's (LG_DRV_SHELL_THEME=tools/backdrop-spike/fixtures/pale-toggles.css,
   // LG_DRV_WALLPAPER=tools/backdrop-spike/fixtures/dark.png): the text on an unchecked toggle has to read against the
@@ -4836,6 +4972,24 @@ export default class LgDriver extends Extension {
       await this._nanRelay(settings);
     if (parts.includes('notifstack'))
       await this._notifStack();
+    if (parts.includes('bmsparts')) {
+      this._traceTopBarStyle();
+      const bms = Extension.lookupByUUID('blur-my-shell@aunetx');
+      const style = GLib.getenv('LG_DRV_BMS_TOPBAR');
+      if (style) { log(`bmsparts: top-bar-style ${style}`); settings.set_string('top-bar-style', style); await sleep(2000); log('bmsparts: top bar set'); }
+      for (const p of (GLib.getenv('LG_DRV_BMS_PARTS') ?? 'popup,panel,dash-to-dock,applications').split(',')) {
+        log(`bmsparts: turning on ${p}`);
+        bms.getSettings(`org.gnome.shell.extensions.blur-my-shell.${p}`).set_boolean('blur', true);
+        await sleep(2000);
+        log(`bmsparts: ${p} on, frames so far ${this._frames}`);
+      }
+    }
+    if (parts.includes('places'))
+      await this._places(m);
+    if (parts.includes('wsmove'))
+      await this._wsMove(m);
+    if (parts.includes('settle'))
+      await this._settle(settings, m);
     if (parts.includes('qspale'))
       await this._qsPale(settings, m);
     if (parts.includes('dockdrag'))
