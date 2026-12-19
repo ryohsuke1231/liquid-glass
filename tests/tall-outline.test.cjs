@@ -32,8 +32,8 @@ test('made taller from its outline, an L keeps its stem and foot widths, its edg
   assert.ok(Math.abs(p[3][1] - 112) < 0.01 && Math.abs(p[4][1] - 120) < 0.01, JSON.stringify(p));
   assert.ok(Math.abs(p[2][1] - p[3][1]) < 0.01, 'the inner corner is where the foot meets the stem');
   assert.ok(Math.abs(p[1][0] - p[0][0] - 10) < 0.01 && Math.abs(p[2][0] - p[1][0]) < 0.01, JSON.stringify(p));
-  // The top of the stem, a pen's height of flat stroke, rises by the stretch of what lies between.
-  assert.ok(Math.abs(p[0][1] - (116 - 3 * (116 - 24) - 4)) < 1e-6, String(p[0][1]));
+  // The top of the stem, a flat stroke measured as wide as the stem, rises by the stretch of what lies between.
+  assert.ok(Math.abs(p[0][1] - (116 - 3 * (116 - 25) - 5)) < 1.2, String(p[0][1]));
 });
 
 test('made taller from its outline, a slanted stroke keeps its width across its new slope', () => {

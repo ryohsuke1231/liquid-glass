@@ -358,17 +358,27 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
       const widths: number[] = [];
       for (let f = 0.4; f < 0.62; f += 0.05) widths.push(2 * ball(a.x + (p.x - a.x) * f, a.y + (p.y - a.y) * f, dir));
       let t = widths.sort((u, v) => u - v)[widths.length >> 1];
+      // A short flat piece keeps its measured width for the flat pass and the cut across its end.
+      if (isFlat(a, p) && len <= 1.3 * pen) {
+        p.width = t;
+        p.across = dir;
+      }
       // Ink past the far side of the ball from a piece about as long as the ball is wide: the piece is the cut
       // across the end of a stroke that runs along `dir`, not one edge of a stroke across it.
       const mx = (a.x + p.x) / 2, my = (a.y + p.y) / 2;
       if (cutShort(t, dir)) return;
       const next = loop[(i + 1) % n];
       const cap = len < 1.2 * t && inside(mx + dir[0] * (t + 1.5), my + dir[1] * (t + 1.5));
+      const prev = loop[(i - 2 + n) % n];
+      const slant = (u: OutlineNode, v: OutlineNode) => Math.hypot(v.x - u.x, v.y - u.y) >= 0.5 * pen &&
+        Math.abs(v.x - u.x) > 0.5 * Math.abs(v.y - u.y);
+      // The upright cut between two slanted sides is the tip of a flag, which has no end to cut.
+      const wedgeCut = Math.abs(p.y - a.y) > 2 * Math.abs(p.x - a.x) && slant(prev, a) && slant(p, next);
       if (cap) {
         // Ink beyond an end along the piece means it is a side of a stroke whose ball was pinched by a
         // nearby end, not the cut across the end of the stroke.
         const ex = (p.x - a.x) / len, ey = (p.y - a.y) / len, step = Math.max(1.5, 0.04 * pen);
-        if (!inside(a.x - ex * step, a.y - ey * step) && !inside(p.x + ex * step, p.y + ey * step)) return;
+        if (!wedgeCut && !inside(a.x - ex * step, a.y - ey * step) && !inside(p.x + ex * step, p.y + ey * step)) return;
       }
       // A ball stopped by the piece next to an end of this one is cut short by the end, not by the far side
       // of the stroke: the stroke is as wide as the ink reaches across from the piece.
@@ -379,7 +389,7 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
         const at = acrossWidths.sort((u, v) => u - v)[acrossWidths.length >> 1];
         const exits = at < reach - 1 ? distance(mx + dir[0] * (at + 0.3), my + dir[1] * (at + 0.3), at + 2).piece : null;
         if (exits && exits !== a && exits !== next && at < 1.6 * nominal(dir) && at > 0.5 * nominal(dir)) t = at;
-        else if (cap) return;
+        else if (cap && !wedgeCut) return;
       }
       p.move = q => place(q.x, q.y, dir, t);
       p.width = t;
@@ -758,8 +768,7 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
       const s1 = side(i, -1), s2 = side(last, 1);
       if (!s1 || !s2) continue;
       const [p, d1] = [s1.p, s1.d], [q0, d2] = [s2.p, s2.d];
-      const e = loop[i], f = loop[at(last)];
-      const q: Vec = [q0[0] - (f.x - e.x), q0[1] - (f.y - e.y)];
+      const e = loop[i];
       const cross = d1[0] * d2[1] - d1[1] * d2[0];
       const l1 = Math.hypot(...d1), l2 = Math.hypot(...d2);
       const parallel = Math.abs(cross) < Math.sin(0.15) * l1 * l2;
@@ -814,7 +823,7 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
           keepOnPiece();
           continue;
         }
-        const t = ((q[0] - p[0]) * d2[1] - (q[1] - p[1]) * d2[0]) / cross;
+        const t = ((q0[0] - p[0]) * d2[1] - (q0[1] - p[1]) * d2[0]) / cross;
         corner0 = [p[0] + d1[0] * t, p[1] + d1[1] * t];
       }
       if (Math.hypot(corner0[0] - result[li][i][0], corner0[1] - result[li][i][1]) > (loop[i].line ? 5 : 1) * pen) {
