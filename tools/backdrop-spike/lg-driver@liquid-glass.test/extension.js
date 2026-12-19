@@ -34,7 +34,9 @@
 //              widgetflicker, every on-screen frame of the weather card while menus, a banner, the OSD and the
 //              launcher come and go (LG_DRV_PRELUDE=windowfirst,window,reenable for what the session went
 //              through first, LG_DRV_OFFSTAGE=all|away|record for off-screen stage paints meanwhile,
-//              LG_DRV_WIDGET_POSITION, LG_DRV_ROUNDS); resume, the screens blanked and the monitors configured
+//              LG_DRV_WIDGET_POSITION, LG_DRV_ROUNDS); dockdrag, the first favorite dragged past the second
+//              with the glass on, with each part that draws on the dock's icons, and off (LG_FAVORITES with three
+//              apps); resume, the screens blanked and the monitors configured
 //              again five times, as on resume, with the paint time and the glasses compared;
 //              $LG_DRV_SETTINGS_DUMP (a dconf dump), $LG_DRV_ICON_THEME and $LG_DRV_SHELL_THEME (a
 //              gnome-shell.css) set up the session first
@@ -3504,6 +3506,81 @@ export default class LgDriver extends Extension {
     this._dockBarButtons = before;
   }
 
+  // Dragging the first favorite in the dock past the second puts it after it, with Liquid Glass on and off.
+  async _dockDrag(settings, m) {
+    settings.set_boolean('dock-attach-to-edge', true);
+    new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).set_boolean('enable-hot-corners', false);
+    const shell = new Gio.Settings({schema_id: 'org.gnome.shell'});
+    const backend = SHELL_MAJOR >= 48 ? global.stage.context.get_backend() : Clutter.get_default_backend();
+    const pointer = backend.get_default_seat().create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const move = async (x, y, steps = 12, from = null) => {
+      for (let i = 1; i <= steps; i++) {
+        const [fx, fy] = from ?? [x, y];
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), fx + (x - fx) * i / steps, fy + (y - fy) * i / steps);
+        await sleep(30);
+      }
+    };
+    const drag = async label => {
+      await sleep(2000);
+      const dash = findActor(Main.layoutManager.uiGroup, 'dashtodockDashContainer');
+      const icons = findActors(dash, a => a.app && typeof a.getInterestingWindows === 'function' && a.mapped);
+      const before = shell.get_strv('favorite-apps');
+      if (icons.length < 2) {
+        log(`dockdrag ${label}: only ${icons.length} icons`);
+        return false;
+      }
+      const centre = a => {
+        const [x, y] = a.get_transformed_position();
+        return [x + a.width / 2, y + a.height / 2];
+      };
+      const [ax, ay] = centre(icons[0]);
+      const [bx, by] = centre(icons[1]);
+      let began = 0;
+      const beginId = Main.overview.connect('item-drag-begin', () => began++);
+      await move(ax, ay);
+      await sleep(400);
+      pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+      await sleep(100);
+      await move(ax + 30, ay - 10, 6, [ax, ay]);
+      // Past the second icon's middle, then a little to and fro so the dash places its gap there.
+      const tx = bx + (bx - ax) * 0.7;
+      await move(tx, by, 20, [ax + 30, ay - 10]);
+      await sleep(500);
+      await move(tx + 4, by, 4, [tx, by]);
+      await move(tx, by, 4, [tx + 4, by]);
+      await sleep(800);
+      pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+      await sleep(1500);
+      Main.overview.disconnect(beginId);
+      const after = shell.get_strv('favorite-apps');
+      const ok = after[0] === before[1] && after[1] === before[0];
+      log(`dockdrag ${label}: icons at ${[ax, ay, bx, by].map(Math.round)} drags=${began} ` +
+        `${before.slice(0, 3)} -> ${after.slice(0, 3)} ${ok ? 'OK' : 'NG'}`);
+      shell.set_strv('favorite-apps', before);
+      await move(m.x + m.width / 2, m.y + 300);
+      return ok;
+    };
+    await drag('with glass');
+    // The parts that put something of their own on the dock's icons or over the dock.
+    const variants = [
+      ['tinted icons', {'icon-style-dock': true}],
+      ['clear icons', {'icon-style-dock': true, 'icon-style-mode': 'clear'}],
+      ['window previews', {'dock-window-previews': true}],
+      ['top bar in the dock', {'top-bar-in-dock': true}],
+    ];
+    for (const [label, values] of variants) {
+      for (const [key, value] of Object.entries(values))
+        typeof value === 'boolean' ? settings.set_boolean(key, value) : settings.set_string(key, value);
+      await drag(label);
+      for (const key of Object.keys(values))
+        settings.reset(key);
+    }
+    Main.extensionManager.disableExtension(LG_UUID);
+    await drag('without glass');
+    Main.extensionManager.enableExtension(LG_UUID);
+    await sleep(3000);
+  }
+
   // What a laptop goes through on resume, several times over: the screens blank and come back, and the monitors
   // are configured again. The paint time with a window redrawing under the glass, and the glasses on the stage,
   // must be what they were before.
@@ -4731,6 +4808,8 @@ export default class LgDriver extends Extension {
       await this._nanRelay(settings);
     if (parts.includes('notifstack'))
       await this._notifStack();
+    if (parts.includes('dockdrag'))
+      await this._dockDrag(settings, m);
     if (parts.includes('resume'))
       await this._resume(settings, m);
     if (parts.includes('widgetflicker'))
