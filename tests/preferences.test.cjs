@@ -400,7 +400,7 @@ test('the desktop page keeps the clock switch, time format, date and wallpaper d
   const f = fixture({'preferences-advanced': true});
   const desktop = f.window.children.find(page => page.title === 'Desktop');
   const clock = desktop.children.find(group => group.title === 'Glass clock');
-  assert.deepEqual(clock.children.map(row => row.title), ['Show the clock', 'Time format', 'Show the date',
+  assert.deepEqual(clock.children.map(row => row.title), ['Show the clock', 'Time format', 'Show the date', 'Date as glass',
     'Stand behind the wallpaper', 'Models', 'Analyse new wallpapers automatically', 'This wallpaper']);
   const selector = f.row('Surface');
   selector.selected = selector.model.indexOf('Desktop clock');

@@ -627,7 +627,6 @@ function addClock(page, controls) {
   const dateGlass = controls.toggle(group, 'Date as glass', 'glass-clock-date-glass',
     'The date is cut from the clock\'s font and drawn as glass, like the digits');
   details.add(dateGlass, () => controls.settings.get_boolean('glass-clock-show-date'));
-  const shownDate = () => controls.settings.get_boolean('glass-clock-show-date');
   for (const row of clockDepthRows(group, controls)) details.add(row);
   controls.watch(['enable-glass-clock'], () => { details.enabled = show.active; });
   controls.watch(['glass-clock-show-date'], () => details.refresh());
