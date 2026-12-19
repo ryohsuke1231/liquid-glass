@@ -55,6 +55,8 @@ export interface DesktopItem {
   refreshBackdrop(ms: number): void;
   // Every frame. True when the size or `shown` changed, so the stack is laid out again.
   sync(): boolean;
+  // Entries of its own for its right-click menu, as [label, action].
+  menuActions?(): [string, () => void][];
   destroy(): void;
 }
 
@@ -318,8 +320,11 @@ export class EventsWidget extends GlassCard {
 }
 
 const HOURS = 5;
-// Open-Meteo is asked again after this long.
+// The forecast is asked for again after this long.
 const REFRESH_S = 30 * 60;
+// After a failed request, the next is this long after it (s), doubling up to REFRESH_S: at login the network may
+// not be up yet.
+const RETRY_FIRST_S = 15;
 const CONTACT = 'https://github.com/ryohsuke1231/liquid-glass';
 const USER_AGENT = `Liquid Glass GNOME Shell extension (${CONTACT})`;
 
@@ -427,6 +432,12 @@ export class WeatherWidget extends GlassCard {
   private _session: any = null;
   private _cancellable: Gio.Cancellable | null = null;
   private _timerId = 0;
+  // Asks the current source for the forecast again.
+  private _fetch: (() => void) | null = null;
+  private _retryId = 0;
+  private _retryS = RETRY_FIRST_S;
+  private _failed = false;
+  private _networkId: number;
 
   constructor(env: ItemEnv) {
     super('weather', env, CARD_WIDTH);
@@ -444,7 +455,14 @@ export class WeatherWidget extends GlassCard {
 
     for (const key of ['weather-place', 'weather-temperature-unit'])
       this._weatherSettingsIds.push(env.settings.connect(`changed::${key}`, () => this._refresh()));
+    this._networkId = Gio.NetworkMonitor.get_default().connect('network-changed', (_monitor, available) => {
+      if (available && this._failed) this._retryNow();
+    });
     this._refresh();
+  }
+
+  menuActions(): [string, () => void][] {
+    return [['Refresh Weather', () => this._refresh()]];
   }
 
   private _unit(): Unit {
@@ -471,10 +489,15 @@ export class WeatherWidget extends GlassCard {
     this._cancellable = null;
     if (this._timerId) GLib.Source.remove(this._timerId);
     this._timerId = 0;
+    if (this._retryId) GLib.Source.remove(this._retryId);
+    this._retryId = 0;
+    this._fetch = null;
   }
 
   private _refresh(): void {
     this._stopSources();
+    this._failed = false;
+    this._retryS = RETRY_FIRST_S;
     const place = placeOf(this.env.settings);
     const client = this._shellClient();
     if (place && client) {
@@ -484,6 +507,7 @@ export class WeatherWidget extends GlassCard {
     } else if (client) {
       this._client = client;
       this._clientId = client.connect('changed', () => this._showShellWeather());
+      this._fetch = () => client.update();
       client.update();
       this._showShellWeather();
     } else {
@@ -497,12 +521,40 @@ export class WeatherWidget extends GlassCard {
 
   // Asks again every REFRESH_S.
   private _every(fn: () => void): void {
+    this._fetch = fn;
     fn();
     if (this._timerId) GLib.Source.remove(this._timerId);
     this._timerId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, REFRESH_S, () => {
       fn();
       return GLib.SOURCE_CONTINUE;
     });
+  }
+
+  private _fail(message: string): void {
+    this._failed = true;
+    this._show(message);
+    // The shell's client reports again on every change while it stays without a forecast.
+    if (this._retryId) return;
+    this._retryId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, this._retryS, () => {
+      this._retryId = 0;
+      this._fetch?.();
+      return GLib.SOURCE_REMOVE;
+    });
+    this._retryS = Math.min(this._retryS * 2, REFRESH_S);
+  }
+
+  private _retryNow(): void {
+    if (this._retryId) GLib.Source.remove(this._retryId);
+    this._retryId = 0;
+    this._fetch?.();
+  }
+
+  private _succeed(report: Report): void {
+    this._failed = false;
+    this._retryS = RETRY_FIRST_S;
+    if (this._retryId) GLib.Source.remove(this._retryId);
+    this._retryId = 0;
+    this._show(report);
   }
 
   private _show(report: Report | string): void {
@@ -590,10 +642,11 @@ export class WeatherWidget extends GlassCard {
       return;
     }
     if (!info.is_valid()) {
-      this._show(client.loading ? 'Loading…' : 'Weather is not available right now');
+      if (client.loading) this._show('Loading…');
+      else this._fail('Weather is not available right now');
       return;
     }
-    this._show(this._gweatherReport(info, null, ''));
+    this._succeed(this._gweatherReport(info, null, ''));
   }
 
   // libgweather's forecasts for exactly `place`, which GNOME Weather may not
@@ -606,10 +659,10 @@ export class WeatherWidget extends GlassCard {
     this._info = info;
     this._infoId = info.connect('updated', () => {
       if (!info.is_valid()) {
-        this._show('Weather is not available right now');
+        this._fail('Weather is not available right now');
         return;
       }
-      this._show(this._gweatherReport(info, place.name, 'Weather data by MET Norway'));
+      this._succeed(this._gweatherReport(info, place.name, 'Weather data by MET Norway'));
     });
     this._show('Loading…');
     this._every(() => info.update());
@@ -658,7 +711,7 @@ export class WeatherWidget extends GlassCard {
           temp: degrees(json.hourly.temperature_2m[i])
         });
       }
-      this._show({
+      this._succeed({
         place: place.name, temp: degrees(current.temperature_2m), summary, icon, hours,
         range: `H ${degrees(json.daily.temperature_2m_max[0])}  L ${degrees(json.daily.temperature_2m_min[0])}`,
         credit: 'Weather data by Open-Meteo.com',
@@ -666,12 +719,13 @@ export class WeatherWidget extends GlassCard {
     } catch (e) {
       if (e instanceof GLib.Error && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) return;
       this.env.logger.log(`[Liquid Glass] Open-Meteo request failed: ${e}`);
-      this._show('Weather is not available right now');
+      this._fail('Weather is not available right now');
     }
   }
 
   destroy(): void {
     this._stopSources();
+    Gio.NetworkMonitor.get_default().disconnect(this._networkId);
     for (const id of this._weatherSettingsIds) this.env.settings.disconnect(id);
     this._weatherSettingsIds = [];
     this._session?.abort();

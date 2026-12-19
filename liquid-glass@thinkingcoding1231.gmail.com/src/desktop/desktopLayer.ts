@@ -368,6 +368,9 @@ export class DesktopLayer {
       entry.setOrnament(!moved && anchor === current ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE);
     }
     menu.addMenuItem(position);
+    const actions = item.menuActions?.() ?? [];
+    if (actions.length) menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+    for (const [label, action] of actions) menu.addAction(label, action);
     menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
     menu.addAction('Desktop Settings', () => this._openPreferences());
     Main.layoutManager.setDummyCursorGeometry(x, y, 0, 0);

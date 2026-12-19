@@ -4370,6 +4370,19 @@ export default class LgDriver extends Extension {
       const texts = weather ? findActors(weather, a => a instanceof St.Label).map(l => l.text).filter(Boolean) : [];
       log(`weather: ${texts.join(' | ').replace(/\n/g, ' / ')}`);
       await shot('widgets', [m.x, m.y, m.width, m.height]);
+      // The card's right-click menu has a refresh, which asks for the forecast again.
+      const lg = Extension.lookupByUUID(LG_UUID);
+      const layer = lg.stateObj?._desktopLayer ?? lg._desktopLayer;
+      const card = layer._items.get('weather');
+      layer._openMenu(card, m.x + 200, m.y + 200);
+      await sleep(800);
+      const labels = layer._menu._getMenuItems().map(item => item.label?.text).filter(Boolean);
+      const refresh = layer._menu._getMenuItems().find(item => item.label?.text === 'Refresh Weather');
+      refresh?.activate(Clutter.get_current_event());
+      await sleep(8000);
+      const again = findActors(weather, a => a instanceof St.Label).map(l => l.text).filter(Boolean);
+      const ok = !!refresh && again.some(t => t.includes('°'));
+      log(`weather menu: ${labels.join(', ')}; after refresh: ${again.slice(0, 2).join(' | ')} ${ok ? 'OK' : 'NG'}`);
     }
     if (parts.includes('clock')) {
       settings.set_boolean('enable-glass-clock', true);
