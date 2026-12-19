@@ -3619,13 +3619,20 @@ export default class LgDriver extends Extension {
     await sleep(1500);
   }
 
-  // A menu that has finished opening draws nothing more while nothing changes: the stage is painted at most a few
-  // times in two seconds once the springs have settled (with $LG_DRV_SHELL_THEME, a theme's transitions too).
+  // Nothing is drawn while nothing changes: not on an idle desktop, and only a few times in two seconds once a menu's
+  // springs have settled (with $LG_DRV_SHELL_THEME, a theme's transitions too).
   async _settle(settings, m) {
     settings.set_boolean('enable-quick-settings-animation', true);
     settings.set_boolean('enable-menu-animation', true);
     await sleep(1500);
     const results = [];
+    {
+      let paints = 0;
+      const id = global.stage.connect('after-paint', () => paints++);
+      await sleep(5000);
+      global.stage.disconnect(id);
+      results.push(`idle-5s=${paints}`);
+    }
     for (const name of ['quickSettings', 'dateMenu']) {
       const menu = Main.panel.statusArea[name].menu;
       menu.open(true);
@@ -3634,13 +3641,14 @@ export default class LgDriver extends Extension {
       const id = global.stage.connect('after-paint', () => paints++);
       await sleep(2000);
       global.stage.disconnect(id);
-      results.push(`${name}=${paints}`);
+      results.push(`${name}-2s=${paints}`);
       await shot(`settle-${name}`, [m.x, m.y, m.width, m.height]);
       menu.close(true);
       await sleep(1500);
     }
-    const ok = results.every(r => Number(r.split('=')[1]) <= 10);
-    log(`settle: paints in 2 s after opening ${results.join(' ')} ${ok ? 'OK' : 'NG'}`);
+    // The idle count allows the clock's ticks: one a second.
+    const ok = results.every(r => Number(r.split('=')[1]) <= (r.startsWith('idle') ? 12 : 10));
+    log(`settle: paints ${results.join(' ')} ${ok ? 'OK' : 'NG'}`);
   }
 
   // Quick Settings with adaptive text over a dark wallpaper, under a shell theme whose toggles are pale and
