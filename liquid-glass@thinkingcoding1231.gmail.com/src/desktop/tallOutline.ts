@@ -133,7 +133,7 @@ function solveCyclic(lower: Float64Array, diag: Float64Array, upper: Float64Arra
 }
 
 // Whether the pieces of loop `li` from point `from` to point `to` (wrapping) cross any other piece.
-function crossesOther(loops: Vec[][], li: number, from: number, to: number): boolean {
+function crossesOther(loops: Vec[][], li: number, from: number, to: number, ignore?: Set<number>): boolean {
   const own = loops[li], n = own.length;
   const pieces: [Vec, Vec][] = [];
   for (let i = from; i !== to; i = (i + 1) % n) pieces.push([own[i], own[(i + 1) % n]]);
@@ -146,7 +146,7 @@ function crossesOther(loops: Vec[][], li: number, from: number, to: number): boo
       // The pieces being tested and the two next to them.
       const span = (from - 1 + n) % n;
       const inside = (x: number) => (x - span + n) % n <= (to - span + n) % n;
-      if (inside(j) && inside(k)) return false;
+      if ((inside(j) && inside(k)) || ignore?.has(k)) return false;
     }
     return pieces.some(piece => cut(piece, c, loop[k]));
   }));
@@ -165,8 +165,6 @@ interface Work extends OutlineNode {
   move?: (q: Work) => Vec;
   width?: number;
   across?: Vec;
-  // For the cut across the end of a bar: how the piece on each side of the bar moves points of the cut.
-  cut?: Map<Work, (q: Work) => Vec>;
 }
 
 // The pieces of `loops` sorted into square cells `cell` px wide, for how far a point is from the outline: the
@@ -249,6 +247,18 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
     }
     return Math.max(r - slack / 2, 0);
   };
+  // How far the ink reaches from (x, y) along `n`.
+  const across = (x: number, y: number, n: Vec): number => {
+    let d = 0;
+    while (d < reach && inside(x + n[0] * (d + 0.5), y + n[1] * (d + 0.5))) d += 0.5;
+    let hi = d + 0.5;
+    for (let i = 0; i < 8; i++) {
+      const m = (d + hi) / 2;
+      if (inside(x + n[0] * m, y + n[1] * m)) d = m;
+      else hi = m;
+    }
+    return d;
+  };
   const inward = (x: number, y: number, n: Vec): Vec =>
     inside(x + n[0] * 0.8, y + n[1] * 0.8) || !inside(x - n[0] * 0.8, y - n[1] * 0.8) ? n : [-n[0], -n[1]];
   // How a point of a stroke `t` wide, `n` into it, moves.
@@ -267,15 +277,16 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
   // `n` (Infinity where it turns towards it or runs straight).
   const bendAway = (loop: Work[], i: number, n: Vec) => {
     const m = loop.length, p = loop[i];
-    let a = i, b = i, run = 0;
+    let a = i, b = i, run = 0, pa = p, pb = p;
     while (run < 0.3 * pen && b - a < m / 2) {
-      const pa = loop[((a - 1) % m + m) % m], pb = loop[(b + 1) % m];
+      const la = loop[((a % m) + m) % m], rb = loop[(b + 1) % m];
+      if (la.line || rb.line) break;
+      pa = loop[((a - 1) % m + m) % m];
+      pb = rb;
       a--;
       b++;
       run = Math.hypot(pa.x - p.x, pa.y - p.y);
-      if (pa.line || pb.line) break;
     }
-    const pa = loop[((a % m) + m) % m], pb = loop[b % m];
     const sag = ((pa.x + pb.x) / 2 - p.x) * n[0] + ((pa.y + pb.y) / 2 - p.y) * n[1];
     if (sag > -0.05) return Infinity;
     const chord = Math.hypot(pb.x - pa.x, pb.y - pa.y) / 2;
@@ -343,13 +354,33 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
       const len = Math.hypot(p.x - a.x, p.y - a.y);
       if (!p.line || len < SHORT * pen) return;
       const dir = inward((a.x + p.x) / 2, (a.y + p.y) / 2, [-(p.y - a.y) / len, (p.x - a.x) / len]);
+      // Measured near the middle: near the ends a ball is cut short by the corners of the piece.
       const widths: number[] = [];
-      for (let f = 0.15; f < 0.86; f += 0.05) widths.push(2 * ball(a.x + (p.x - a.x) * f, a.y + (p.y - a.y) * f, dir));
-      const t = widths.sort((u, v) => u - v)[widths.length >> 1];
-      // Ink past the far side of the ball from a piece about as long as the stroke is wide: the piece is the end
-      // of a stroke that runs along `dir`, not one edge of a stroke across it.
+      for (let f = 0.4; f < 0.62; f += 0.05) widths.push(2 * ball(a.x + (p.x - a.x) * f, a.y + (p.y - a.y) * f, dir));
+      let t = widths.sort((u, v) => u - v)[widths.length >> 1];
+      // Ink past the far side of the ball from a piece about as long as the ball is wide: the piece is the cut
+      // across the end of a stroke that runs along `dir`, not one edge of a stroke across it.
       const mx = (a.x + p.x) / 2, my = (a.y + p.y) / 2;
-      if (cutShort(t, dir) || len < 1.6 * Math.max(t, nominal(dir)) && inside(mx + dir[0] * (t + 1.5), my + dir[1] * (t + 1.5))) return;
+      if (cutShort(t, dir)) return;
+      const next = loop[(i + 1) % n];
+      const cap = len < 1.2 * t && inside(mx + dir[0] * (t + 1.5), my + dir[1] * (t + 1.5));
+      if (cap) {
+        // Ink beyond an end along the piece means it is a side of a stroke whose ball was pinched by a
+        // nearby end, not the cut across the end of the stroke.
+        const ex = (p.x - a.x) / len, ey = (p.y - a.y) / len, step = Math.max(1.5, 0.04 * pen);
+        if (!inside(a.x - ex * step, a.y - ey * step) && !inside(p.x + ex * step, p.y + ey * step)) return;
+      }
+      // A ball stopped by the piece next to an end of this one is cut short by the end, not by the far side
+      // of the stroke: the stroke is as wide as the ink reaches across from the piece.
+      const stop = distance(mx + dir[0] * (t + 0.3), my + dir[1] * (t + 0.3), t + 2).piece;
+      if (cap || stop === a || stop === next) {
+        const acrossWidths: number[] = [];
+        for (let f = 0.4; f < 0.62; f += 0.05) acrossWidths.push(across(a.x + (p.x - a.x) * f, a.y + (p.y - a.y) * f, dir));
+        const at = acrossWidths.sort((u, v) => u - v)[acrossWidths.length >> 1];
+        const exits = at < reach - 1 ? distance(mx + dir[0] * (at + 0.3), my + dir[1] * (at + 0.3), at + 2).piece : null;
+        if (exits && exits !== a && exits !== next && at < 1.6 * nominal(dir) && at > 0.5 * nominal(dir)) t = at;
+        else if (cap) return;
+      }
       p.move = q => place(q.x, q.y, dir, t);
       p.width = t;
       p.across = dir;
@@ -378,33 +409,30 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
         q.flat = true;
         q.short = false;
       }
-      const move = (p.move ??= q => place(q.x, q.y, down, width));
-      // The cut across the end of a bar stays square and with the bar, past any rounding at its corners: each
-      // side of the bar tells how the end of the cut beside it moves.
-      const along = [p.x - a.x, p.y - a.y], flatLen = Math.hypot(...along);
-      for (const dir of [1, -1]) {
-        let j = dir > 0 ? i : i - 1, run = 0;
-        for (let steps = 0; steps < n / 2; steps++, j += dir) {
-          const piece = loop[(((dir > 0 ? j + 1 : j) % n) + n) % n];
-          if (piece.flat || piece.move || !piece.line) break;
-          const prev = start.get(piece)!;
-          const len = Math.hypot(piece.x - prev.x, piece.y - prev.y);
-          if (len < SHORT * pen && (run += len) < 0.5 * pen) continue;
-          if (Math.abs((piece.x - prev.x) * along[0] + (piece.y - prev.y) * along[1]) < 0.3 * len * flatLen) {
-            (piece.cut ??= new Map()).set(dir > 0 ? prev : piece, move);
-          }
-          break;
-        }
-      }
+      p.move ??= () => [0, dy];
     });
   }
+  // The cut across the end of a stroke, where the straight piece was not measured as one edge of a stroke:
+  // each end of the cut moves as the nearest moved straight piece beyond it does, so the cut stays with the
+  // pieces it joins (a bar keeps its square end, a stroke its width).
   for (const loop of work) {
-    for (const p of loop) {
-      if (!p.cut) continue;
-      const a = start.get(p)!;
-      const m0 = p.cut.get(a), m1 = p.cut.get(p);
-      p.cut = undefined;
-      if (!m0 || !m1) continue;
+    const n = loop.length;
+    const at = (i: number) => (i % n + n) % n;
+    loop.forEach((p, i) => {
+      if (!p.line || p.move) return;
+      const a = loop[at(i - 1)];
+      if (Math.hypot(p.x - a.x, p.y - a.y) < 0.2 * pen) return;
+      const beyond = (from: number, dir: number): ((q: Work) => Vec) | null => {
+        let j = from;
+        for (let steps = 0; steps < n / 2; steps++, j += dir) {
+          const k = at(j), node = loop[k], prev = loop[at(k - 1)];
+          if (node.line && node.move) return node.move;
+          if (!node.line || Math.hypot(node.x - prev.x, node.y - prev.y) >= SHORT * pen) return null;
+        }
+        return null;
+      };
+      const m0 = beyond(i - 1, -1), m1 = beyond(i + 1, 1);
+      if (!m0 || !m1) return;
       const d0 = m0(a), d1 = m1(p);
       const q0: Vec = [a.x + d0[0], a.y + d0[1]], q1: Vec = [p.x + d1[0], p.y + d1[1]];
       const ex = p.x - a.x, ey = p.y - a.y, l2 = ex * ex + ey * ey;
@@ -412,14 +440,14 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
         const f = ((q.x - a.x) * ex + (q.y - a.y) * ey) / l2;
         return [q0[0] + (q1[0] - q0[0]) * f - q.x, q0[1] + (q1[1] - q0[1]) * f - q.y];
       };
-    }
+    });
   }
 
   // Where a straight stroke comes into a bar, the inside corner of the join stays on the bar where it was, so
   // the join keeps its shape instead of the stroke running on along its new slope (into a sliver at the end of
   // the bar). The stroke turns about its other end to meet it, both its edges alike.
   const strokes: { pieces: Work[], ends: Work[][] }[] = [];
-  const pieces = work.flatMap(loop => loop.filter(p => p.move && p.across && !p.flat));
+  const pieces = work.flatMap(loop => loop.filter(p => p.move && p.across && !isFlat(start.get(p)!, p)));
   const axis = (p: Work): [Vec, Vec, number] => {
     const a = start.get(p)!, t = p.width!, n = p.across!;
     const len = Math.hypot(p.x - a.x, p.y - a.y);
@@ -435,7 +463,7 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
       const [cq, uq, lq] = axis(q);
       const off = Math.abs((cq[0] - c[0]) * u[1] - (cq[1] - c[1]) * u[0]);
       const along = (cq[0] - c[0]) * u[0] + (cq[1] - c[1]) * u[1];
-      if (Math.abs(u[0] * uq[1] - u[1] * uq[0]) > 0.07 || off > 0.2 * p.width! || Math.abs(along) > (len + lq) / 2) continue;
+      if (Math.abs(u[0] * uq[1] - u[1] * uq[0]) > 0.15 || off > 0.2 * p.width! || Math.abs(along) > (len + lq) / 2) continue;
       if (off < bestOff) [best, bestOff] = [q, off];
     }
     const group = best ? [p, best] : [p];
@@ -466,7 +494,20 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
     return null;
   };
   for (const stroke of strokes) {
-    const [c0, u] = axis(stroke.pieces[0]);
+    const pair = stroke.pieces.length === 2;
+    let c0: Vec, u: Vec;
+    if (pair) {
+      const [ca, ua] = axis(stroke.pieces[0]), [cb, ub] = axis(stroke.pieces[1]);
+      const sgn = ua[0] * ub[0] + ua[1] * ub[1] < 0 ? -1 : 1;
+      const vx = ua[0] + sgn * ub[0], vy = ua[1] + sgn * ub[1], vl = Math.hypot(vx, vy) || 1;
+      u = [vx / vl, vy / vl];
+      // The pair shares one middle line, the mean of the two edges' middle lines, so edges that lean
+      // slightly towards each other still move along it without closing the gap between them.
+      const proj = (cb[0] - ca[0]) * u[0] + (cb[1] - ca[1]) * u[1];
+      c0 = [(ca[0] + cb[0] - proj * u[0]) / 2, (ca[1] + cb[1] - proj * u[1]) / 2];
+    } else {
+      [c0, u] = axis(stroke.pieces[0]);
+    }
     const k0 = rows.slope(c0[1]);
     // The stroke's middle line as the rows move it, and where along it each anchored corner wants it.
     const moved = (c: Vec): Vec => [c[0], rows.at(c[1])];
@@ -491,7 +532,7 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
         anchors.push([s, [target[0] - e.x - def[0], target[1] - e.y - def[1]]]);
       }
     }
-    if (!anchors.length) continue;
+    if (!anchors.length && !pair) continue;
     // Corrections at the anchored ends, nothing at an end that is not.
     const near = (end: number) => anchors.filter(([s]) => Math.abs(s - end) < Math.abs(s - (end === lo ? hi : lo)));
     const mean = (list: [number, Vec][]): Vec | null => list.length ?
@@ -505,16 +546,25 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
     const slope: Vec = [(atHi[0] - atLo[0]) / (hi - lo || 1), (atHi[1] - atLo[1]) / (hi - lo || 1)];
     const du: Vec = [u[0] + slope[0], u[1] * k0 + slope[1]];
     const dl = Math.hypot(...du);
+    const nAxi: Vec = [-u[1], u[0]];
     for (const piece of stroke.pieces) {
       const t = piece.width!, nrm = piece.across!;
       // The moved normal: across the moved middle line, on the side the piece's own normal is.
       let n2: Vec = [-du[1] / dl, du[0] / dl];
-      if (n2[0] * nrm[0] + n2[1] * nrm[1] < 0) n2 = [-n2[0], -n2[1]];
+      if (!pair && n2[0] * nrm[0] + n2[1] * nrm[1] < 0) n2 = [-n2[0], -n2[1]];
+      const side = pair && n2[0] * nrm[0] + n2[1] * nrm[1] < 0 ? -1 : 1;
       piece.move = q => {
-        const c: Vec = [q.x + nrm[0] * t / 2, q.y + nrm[1] * t / 2];
+        let c: Vec;
+        if (pair) {
+          const off = (q.x - c0[0]) * nAxi[0] + (q.y - c0[1]) * nAxi[1];
+          c = [q.x - off * nAxi[0], q.y - off * nAxi[1]];
+        } else {
+          c = [q.x + nrm[0] * t / 2, q.y + nrm[1] * t / 2];
+        }
         const s = (c[0] - c0[0]) * u[0] + (c[1] - c0[1]) * u[1];
         const m = moved(c), d = corr(s);
-        return [m[0] + d[0] - n2[0] * t / 2 - q.x, m[1] + d[1] - n2[1] * t / 2 - q.y];
+        const o = side * t / 2;
+        return [m[0] + d[0] - n2[0] * o - q.x, m[1] + d[1] - n2[1] * o - q.y];
       };
       for (const q of [start.get(piece)!, piece]) {
         if (!q.corner) q.data = piece.move(q);
@@ -660,6 +710,173 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
     });
   }
 
+  for (const loop of work) for (const p of loop) p.d = [...p.data];
+  let result = work.map(loop => loop.map(p => [p.x + p.d[0], p.y + p.d[1]] as Vec));
+  // Where two pieces meet at a corner, perhaps through a few short straight ones (a flat spot, a rounding),
+  // the short ones keep their shape and the corner goes where the two moved pieces meet: a straight piece
+  // as its stroke moves it, a curve along its measured tangent. Corners are placed before the curves between
+  // them are smoothed, so the curves come round to the corners where they end up.
+  work.forEach((loop, li) => {
+    const n = loop.length;
+    const at = (i: number) => (i % n + n) % n;
+    const len = (i: number) => Math.hypot(loop[at(i)].x - loop[at(i - 1)].x, loop[at(i)].y - loop[at(i - 1)].y);
+    const isShort = (i: number) => loop[at(i)].line && len(i) < SHORT * pen;
+    interface Side { p: Vec, d: Vec, straight: boolean, dir: number, near: number, far: number }
+    const side = (i: number, dir: number): Side | null => {
+      const piece = dir < 0 ? at(i) : at(i + 1);
+      if (loop[piece].line && len(piece) >= SHORT * pen) {
+        const move = loop[piece].move ?? ((q: Work) => q.d);
+        const q0 = loop[at(piece - 1)], q1 = loop[piece];
+        const m0 = move(q0), m1 = move(q1);
+        return { p: [q0.x + m0[0], q0.y + m0[1]], d: [q1.x + m1[0] - q0.x - m0[0], q1.y + m1[1] - q0.y - m0[1]],
+          straight: true, dir, near: -1, far: -1 };
+      }
+      if (loop[piece].line) return null;
+      let j = i, run = 0;
+      while (run < 0.3 * pen && Math.abs(j - i) < n / 4) {
+        const next = j + dir;
+        if (dir < 0 ? loop[at(j)].line : loop[at(next)].line) break;
+        run += len(dir < 0 ? j : next);
+        j = next;
+      }
+      if (run < 0.1 * pen) return null;
+      // Along the moved curve itself, not through the corner's own near guess, which can sit off it.
+      const near = at(i + dir), far = at(j);
+      const q0 = result[li][near], q1 = result[li][far === near ? at(i) : far];
+      return { p: q0, d: [q1[0] - q0[0], q1[1] - q0[1]], straight: false, dir, near, far };
+    };
+    for (let i = 0; i < n; i++) {
+      if (isShort(i) || !(loop[i].corner || isShort(i + 1))) continue;
+      let j = i + 1, run = 0, corner = loop[i].corner;
+      while (isShort(j) && run < SHORT * pen && at(j) !== i) {
+        run += len(j);
+        corner ||= loop[at(j)].corner;
+        j++;
+      }
+      if (run >= SHORT * pen || !corner) continue;
+      const last = j - 1;
+      const s1 = side(i, -1), s2 = side(last, 1);
+      if (!s1 || !s2) continue;
+      const [p, d1] = [s1.p, s1.d], [q0, d2] = [s2.p, s2.d];
+      const e = loop[i], f = loop[at(last)];
+      const q: Vec = [q0[0] - (f.x - e.x), q0[1] - (f.y - e.y)];
+      const cross = d1[0] * d2[1] - d1[1] * d2[0];
+      const l1 = Math.hypot(...d1), l2 = Math.hypot(...d2);
+      const parallel = Math.abs(cross) < Math.sin(0.15) * l1 * l2;
+      // Too near parallel to meet: the corner still stays on the straight piece beside it, if there is one.
+      const keepOnPiece = () => {
+        const straight = (k: number) => loop[at(k)].line && len(k) >= SHORT * pen;
+        const [base, along, own] = straight(i) ? [p, d1, i] : straight(last + 1) ? [q0, d2, last] : [null, null, -1];
+        if (!base || !along) return false;
+        const r = result[li][at(own)], l = along[0] ** 2 + along[1] ** 2;
+        const f = ((r[0] - base[0]) * along[0] + (r[1] - base[1]) * along[1]) / l;
+        const shift: Vec = [base[0] + along[0] * f - r[0], base[1] + along[1] * f - r[1]];
+        for (let k = i; k <= last; k++) {
+          const node = loop[at(k)];
+          const moved: Vec = [node.x + node.d[0] + shift[0], node.y + node.d[1] + shift[1]];
+          result[li][at(k)] = moved;
+          node.d = [moved[0] - node.x, moved[1] - node.y];
+        }
+        return true;
+      };
+      let corner0: Vec | null = null;
+      // Where a straight piece meets a curve, the moved curve can start on the far side of the straight edge
+      // (tucked into the other stroke) and come back across it. The corner is where it comes back, and the
+      // tucked points fold onto the corner.
+      let fold: number[] = [];
+      const lin = s1.straight !== s2.straight ? (s1.straight ? s1 : s2) : null;
+      const cur = lin ? (lin === s1 ? s2 : s1) : null;
+      if (lin && cur) {
+        const base = cur.dir < 0 ? i : last;
+        const sgn = (v: Vec) => lin.d[0] * (v[1] - lin.p[1]) - lin.d[1] * (v[0] - lin.p[0]);
+        const near = result[li][at(base + cur.dir)];
+        const s0 = sgn(near);
+        if (cur.far !== cur.near && s0 * sgn(result[li][cur.far]) < 0) {
+          let prev: Vec = near, prevS = s0, dist = 0;
+          for (let k = 1; k < n / 4 && dist < 1.5 * pen; k++) {
+            const idx = at(base + cur.dir * (k + 1));
+            const got = result[li][idx];
+            const sg = sgn(got);
+            if (sg === 0 || sg * prevS < 0) {
+              const f2 = prevS === sg ? 0 : prevS / (prevS - sg);
+              corner0 = [prev[0] + (got[0] - prev[0]) * f2, prev[1] + (got[1] - prev[1]) * f2];
+              fold = Array.from({ length: k }, (_, m) => at(base + cur.dir * (m + 1)));
+              break;
+            }
+            dist += len(cur.dir < 0 ? at(base - k) : idx);
+            prev = got;
+            prevS = sg;
+          }
+        }
+      }
+      if (!corner0) {
+        if (Math.abs(cross) < 1e-9 * l1 * l2) {
+          keepOnPiece();
+          continue;
+        }
+        const t = ((q[0] - p[0]) * d2[1] - (q[1] - p[1]) * d2[0]) / cross;
+        corner0 = [p[0] + d1[0] * t, p[1] + d1[1] * t];
+      }
+      if (Math.hypot(corner0[0] - result[li][i][0], corner0[1] - result[li][i][1]) > (loop[i].line ? 5 : 1) * pen) {
+        if (parallel && keepOnPiece()) continue;
+        continue;
+      }
+      const before = [...Array(last - i + 1)].map((_, k) => result[li][at(i + k)]);
+      let anchor = e;
+      for (let k = i; k <= last; k++) {
+        if (loop[at(k)].corner) {
+          anchor = loop[at(k)];
+          break;
+        }
+      }
+      // A tucked curve has swallowed the rounding at the corner, so the whole corner run folds onto the crossing.
+      // A run that keeps its shape still follows the taller rows, so a slanted short piece keeps its slope
+      // with the rows stretched as its neighbours' are.
+      for (let k = i; k <= last; k++) {
+        const p = loop[at(k)];
+        const dy = p.y - anchor.y;
+        result[li][at(k)] = fold.length ? corner0 : [corner0[0] + p.x - anchor.x, corner0[1] + rows.at(anchor.y + dy) - rows.at(anchor.y)];
+      }
+      // Not where a piece beside it would turn round, nor where the moved pieces would cut through another part
+      // of the glyph.
+      const turned = [[i - 1, i], [last, last + 1]].some(([a, b]) => {
+        if (!loop[at(b)].line) return false;
+        const o: Vec = [loop[at(b)].x - loop[at(a)].x, loop[at(b)].y - loop[at(a)].y];
+        const m: Vec = [result[li][at(b)][0] - result[li][at(a)][0], result[li][at(b)][1] - result[li][at(a)][1]];
+        return o[0] * m[0] + o[1] * m[1] <= 0;
+      });
+      // Curve points beside the corner that still lie on the other side of its straight edge are pulled to the
+      // corner when the curve is smoothed, so crossings with them are not in the way.
+      const tucked = new Set<number>(fold);
+      for (const [from, dir] of [[i, -1], [last, 1]] as [number, number][]) {
+        let j = from, run = 0;
+        while (run < 0.5 * pen) {
+          const piece = at(dir < 0 ? j : j + 1);
+          if (loop[piece].line) break;
+          run += len(piece);
+          tucked.add(piece);
+          j += dir;
+        }
+      }
+      if (turned || crossesOther(result, li, at(i - 1), at(last + 1), tucked)) {
+        for (let k = i; k <= last; k++) result[li][at(k)] = before[k - i];
+        continue;
+      }
+      for (let k = i; k <= last; k++) {
+        const node = loop[at(k)];
+        node.d = [result[li][at(k)][0] - node.x, result[li][at(k)][1] - node.y];
+      }
+      for (const idx of fold) {
+        const node = loop[idx];
+        node.d = [corner0[0] - node.x, corner0[1] - node.y];
+        node.data = [...node.d];
+        node.conf = 1;
+        node.fixed = true;
+        result[li][idx] = corner0;
+      }
+    }
+  });
+
   // Between the points that hold, each run of the outline is smoothed: a point is pulled to its own measure
   // as far as that is trusted, and to its neighbours by how close they are.
   for (const loop of work) {
@@ -669,7 +886,6 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
       const dist = Math.max(Math.hypot(p.x - a.x, p.y - a.y), 0.5);
       return p.line && dist < SHORT * pen ? 1e4 : (SMOOTH * pen) ** 2 / dist;
     };
-    for (const p of loop) p.d = [...p.data];
     const runs: { idx: number[], start: number, end: number }[] = [];
     const first = loop.findIndex(p => p.fixed);
     if (first < 0) {
@@ -713,79 +929,6 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
       });
     }
   }
-
-  const result = work.map(loop => loop.map(p => [p.x + p.d[0], p.y + p.d[1]] as Vec));
-  // Where two pieces meet at a corner, perhaps through a few short straight ones (a flat spot, a rounding),
-  // the short ones keep their shape and the corner goes where the two moved pieces meet: a straight piece
-  // as its stroke moves it, a curve along its moved tangent.
-  work.forEach((loop, li) => {
-    const n = loop.length;
-    const at = (i: number) => (i % n + n) % n;
-    const len = (i: number) => Math.hypot(loop[at(i)].x - loop[at(i - 1)].x, loop[at(i)].y - loop[at(i - 1)].y);
-    const isShort = (i: number) => loop[at(i)].line && len(i) < SHORT * pen;
-    const side = (i: number, dir: number): [Vec, Vec] | null => {
-      const piece = dir < 0 ? at(i) : at(i + 1);
-      if (loop[piece].line && len(piece) >= SHORT * pen) {
-        const move = loop[piece].move ?? ((q: Work) => q.d);
-        const q0 = loop[at(piece - 1)], q1 = loop[piece];
-        const m0 = move(q0), m1 = move(q1);
-        return [[q0.x + m0[0], q0.y + m0[1]], [q1.x + m1[0] - q0.x - m0[0], q1.y + m1[1] - q0.y - m0[1]]];
-      }
-      if (loop[piece].line) return null;
-      let j = i, run = 0;
-      while (run < 0.3 * pen && Math.abs(j - i) < n / 4) {
-        const next = j + dir;
-        if (dir < 0 ? loop[at(j)].line : loop[at(next)].line) break;
-        run += len(dir < 0 ? j : next);
-        j = next;
-      }
-      if (run < 0.1 * pen) return null;
-      const r0 = result[li][at(dir < 0 ? j : i)], r1 = result[li][at(dir < 0 ? i : j)];
-      return [r0, [r1[0] - r0[0], r1[1] - r0[1]]];
-    };
-    for (let i = 0; i < n; i++) {
-      if (isShort(i) || !(loop[i].corner || isShort(i + 1))) continue;
-      let j = i + 1, run = 0, corner = loop[i].corner;
-      while (isShort(j) && run < SHORT * pen && at(j) !== i) {
-        run += len(j);
-        corner ||= loop[at(j)].corner;
-        j++;
-      }
-      if (run >= SHORT * pen || !corner) continue;
-      const last = j - 1;
-      const s1 = side(i, -1), s2 = side(last, 1);
-      if (!s1 || !s2) continue;
-      const [p, d1] = s1, [q0, d2] = s2;
-      const e = loop[i], f = loop[at(last)];
-      const q: Vec = [q0[0] - (f.x - e.x), q0[1] - (f.y - e.y)];
-      const cross = d1[0] * d2[1] - d1[1] * d2[0];
-      if (Math.abs(cross) < Math.sin(0.15) * Math.hypot(...d1) * Math.hypot(...d2)) {
-        // Too near parallel to meet: the corner still stays on the straight piece beside it, if there is one.
-        const straight = (k: number) => loop[at(k)].line && len(k) >= SHORT * pen;
-        const [base, along, own] = straight(i) ? [p, d1, i] : straight(last + 1) ? [q0, d2, last] : [null, null, -1];
-        if (!base || !along) continue;
-        const r = result[li][at(own)], l2 = along[0] ** 2 + along[1] ** 2;
-        const f = ((r[0] - base[0]) * along[0] + (r[1] - base[1]) * along[1]) / l2;
-        const shift: Vec = [base[0] + along[0] * f - r[0], base[1] + along[1] * f - r[1]];
-        for (let k = i; k <= last; k++) result[li][at(k)] = [result[li][at(k)][0] + shift[0], result[li][at(k)][1] + shift[1]];
-        continue;
-      }
-      const t = ((q[0] - p[0]) * d2[1] - (q[1] - p[1]) * d2[0]) / cross;
-      const corner0: Vec = [p[0] + d1[0] * t, p[1] + d1[1] * t];
-      if (Math.hypot(corner0[0] - result[li][i][0], corner0[1] - result[li][i][1]) > (loop[i].line ? 5 : 1) * pen) continue;
-      const before = [...Array(last - i + 1)].map((_, k) => result[li][at(i + k)]);
-      for (let k = i; k <= last; k++) result[li][at(k)] = [corner0[0] + loop[at(k)].x - e.x, corner0[1] + loop[at(k)].y - e.y];
-      // Not where a piece beside it would turn round, nor where the moved pieces would cut through another part
-      // of the glyph.
-      const turned = [[i - 1, i], [last, last + 1]].some(([a, b]) => {
-        const o: Vec = [loop[at(b)].x - loop[at(a)].x, loop[at(b)].y - loop[at(a)].y];
-        const m: Vec = [result[li][at(b)][0] - result[li][at(a)][0], result[li][at(b)][1] - result[li][at(a)][1]];
-        return o[0] * m[0] + o[1] * m[1] <= 0;
-      });
-      if (turned || crossesOther(result, li, at(i - 1), at(last + 1))) {
-        for (let k = i; k <= last; k++) result[li][at(k)] = before[k - i];
-      }
-    }
-  });
+  result = work.map(loop => loop.map(p => [p.x + p.d[0], p.y + p.d[1]] as Vec));
   return result.map(loop => loop.flat());
 }

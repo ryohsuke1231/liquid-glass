@@ -87,3 +87,28 @@ test('made taller from its outline, the cuts across the ends of a wide bar move 
   }
   assert.ok(Math.abs(p[0][0] - 30) < 0.05 && Math.abs(p[1][0] - 150) < 0.05, JSON.stringify(p));
 });
+
+test('made taller from its outline, the two edges of a flag stay parallel and a stroke wide', () => {
+  const [w, h] = [200, 500];
+  // A stem with a slanted flag at its top left, the flag 28.5 px across at right angles to its edges.
+  const flag = [
+    corner(100, 53), corner(40, 88), corner(40, 55), corner(100, 20),
+    corner(140, 20), corner(140, 200), corner(100, 200),
+  ];
+  const alpha = fill([flag], w, h);
+  const out = points(tall.growOutline([flag], alpha, w, h, [10, 8], even(110, 3))[0]);
+  const pt = p => Array.isArray(p) ? p : [p.x, p.y];
+  const across = (from, to, p) => {
+    from = pt(from); to = pt(to); p = pt(p);
+    const ex = to[0] - from[0], ey = to[1] - from[1], l = Math.hypot(ex, ey);
+    return ((p[0] - from[0]) * -ey + (p[1] - from[1]) * ex) / l;
+  };
+  const before = across(flag[2], flag[3], flag[0]);
+  const left = across(out[2], out[3], out[0]);
+  const right = across(out[2], out[3], out[1]);
+  assert.ok(Math.abs(Math.abs(before) - 28.5) < 0.6, `before ${before}`);
+  assert.ok(Math.abs(left - before) < 1 && Math.abs(right - before) < 1, `after ${left}, ${right}`);
+  const turn = (a, b) => Math.atan2(b[1] - a[1], b[0] - a[0]);
+  const d1 = turn(out[2], out[3]), d2 = turn(out[1], out[0]);
+  assert.ok(Math.abs(Math.sin(d1 - d2)) < 0.02, 'the flag edges stay parallel');
+});
