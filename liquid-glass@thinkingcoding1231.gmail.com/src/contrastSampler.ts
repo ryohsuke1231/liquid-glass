@@ -859,6 +859,8 @@ export class AdaptiveTextColor {
   private _pending = 0;
   // Each colored actor's own inline style, put back by clear().
   private _styled = new Map<St.Widget, { style: string, destroyId: number, color: string }>();
+  // The color the text was last given.
+  private _color = '';
 
   constructor(private _roots: () => Clutter.Actor[], private _glasses: () => BackdropSource[],
     private _logger: Logger, private _label: string, private _options: AdaptiveTextOptions = {}) { }
@@ -893,6 +895,18 @@ export class AdaptiveTextColor {
     this._sampler.invalidate();
   }
 
+  // Gives text that came since the last measurement the color the rest was given, at once, rather than the
+  // theme's until the next measurement.
+  adopt(): void {
+    if (!this._timerId || !this._color || this._options.ownColor) return;
+    const targets: Clutter.Actor[] = [];
+    for (const root of this._roots()) collectText(root, targets);
+    const batch = GLib.get_monotonic_time();
+    for (const actor of targets) {
+      if (!this._styled.has(actor as St.Widget)) this._apply(actor, this._color, true, batch);
+    }
+  }
+
   // True while any of this surface's text actors are being recolored. Layouts
   // that derive geometry from those actors can hold their last stable bounds.
   isAnimating(): boolean {
@@ -919,7 +933,10 @@ export class AdaptiveTextColor {
       () => glasses().reduce((sum, g: any) => sum + (g.paintCount ?? NaN), 0), glasses)
       .then(colors => {
         const batch = GLib.get_monotonic_time();
-        for (const [actor, color] of colors) this._apply(actor, color, skip, batch);
+        for (const [actor, color] of colors) {
+          this._apply(actor, color, skip, batch);
+          this._color = color;
+        }
       })
       .catch(e => this._logger.error(`[Liquid Glass] ${this._label} text color update failed: ${e}`))
       .finally(() => { this._inFlight = false; });
@@ -996,6 +1013,7 @@ export class AdaptiveTextColor {
   /** Stops measuring and gives every actor its own style back. */
   clear(): void {
     this.stop();
+    this._color = '';
     for (const [actor, entry] of this._styled) {
       adaptiveColorTweener.cancel(actor);
       actor.disconnect(entry.destroyId);

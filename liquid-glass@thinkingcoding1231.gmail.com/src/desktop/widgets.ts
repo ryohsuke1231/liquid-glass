@@ -1,5 +1,6 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import Graphene from 'gi://Graphene';
 import St from 'gi://St';
 import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
@@ -55,8 +56,6 @@ export interface DesktopItem {
   refreshBackdrop(ms: number): void;
   // Every frame. True when the size or `shown` changed, so the stack is laid out again.
   sync(): boolean;
-  // Entries of its own for its right-click menu, as [label, action].
-  menuActions?(): [string, () => void][];
   destroy(): void;
 }
 
@@ -87,6 +86,11 @@ export function connectClicks(actor: St.Widget, onClick: () => void, onMenu: (x:
     if (moved < CLICK_SLOP) onClick();
     return Clutter.EVENT_STOP;
   });
+}
+
+// One of the extension's own symbolic icons (media/), colored like text.
+function ownIcon(path: string, name: string): Gio.Icon {
+  return new Gio.FileIcon({ file: Gio.File.new_for_path(`${path}/media/${name}-symbolic.svg`) });
 }
 
 /**
@@ -166,8 +170,9 @@ export abstract class GlassCard implements DesktopItem {
       sanitizeColorPreference(s.get_string('desktop-widget-adaptive-text-preference')), PREFERRED_MIN_CONTRAST);
   }
 
-  // The content changed; measure the text color again.
+  // The content changed; measure the text color again. New text takes the color the rest has until then.
   protected contentChanged(): void {
+    this._text.adopt();
     this._text.invalidate();
     this.env.relayout();
   }
@@ -438,10 +443,24 @@ export class WeatherWidget extends GlassCard {
   private _retryS = RETRY_FIRST_S;
   private _failed = false;
   private _networkId: number;
+  private _refreshIcon: St.Icon;
+  // A forecast is on the card, and stays there while it is asked for again.
+  private _showsReport = false;
+  private _keepReport = false;
 
   constructor(env: ItemEnv) {
     super('weather', env, CARD_WIDTH);
-    this._place = new St.Label({ style_class: 'lg-title' });
+    this._place = new St.Label({ style_class: 'lg-title', x_expand: true, y_align: Clutter.ActorAlign.CENTER });
+    this._refreshIcon = new St.Icon({
+      gicon: ownIcon(env.path, 'view-refresh'), icon_size: 14, pivot_point: new Graphene.Point({ x: 0.5, y: 0.5 }),
+    });
+    const refresh = new St.Button({
+      style_class: 'lg-control lg-refresh', can_focus: true, child: this._refreshIcon, accessible_name: 'Refresh Weather',
+    });
+    refresh.connect('clicked', () => this._refresh(true));
+    const header = new St.BoxLayout({ style_class: 'lg-header' });
+    header.add_child(this._place);
+    header.add_child(refresh);
     const row = new St.BoxLayout({ style_class: 'lg-row' });
     this._icon = new St.Icon({ icon_size: 44, y_align: Clutter.ActorAlign.CENTER });
     this._temp = new St.Label({ style_class: 'lg-big', y_align: Clutter.ActorAlign.CENTER });
@@ -451,18 +470,14 @@ export class WeatherWidget extends GlassCard {
     row.add_child(this._summary);
     this._hours = new St.BoxLayout({ style_class: 'lg-hours', x_expand: true });
     this._credit = new St.Label({ style_class: 'lg-small', visible: false });
-    for (const child of [this._place, row, this._hours, this._credit]) this.box.add_child(child);
+    for (const child of [header, row, this._hours, this._credit]) this.box.add_child(child);
 
-    for (const key of ['weather-place', 'weather-temperature-unit'])
-      this._weatherSettingsIds.push(env.settings.connect(`changed::${key}`, () => this._refresh()));
+    this._weatherSettingsIds.push(env.settings.connect('changed::weather-place', () => this._refresh()));
+    this._weatherSettingsIds.push(env.settings.connect('changed::weather-temperature-unit', () => this._refresh(true)));
     this._networkId = Gio.NetworkMonitor.get_default().connect('network-changed', (_monitor, available) => {
       if (available && this._failed) this._retryNow();
     });
     this._refresh();
-  }
-
-  menuActions(): [string, () => void][] {
-    return [['Refresh Weather', () => this._refresh()]];
   }
 
   private _unit(): Unit {
@@ -494,8 +509,11 @@ export class WeatherWidget extends GlassCard {
     this._fetch = null;
   }
 
-  private _refresh(): void {
+  // Asks the forecast again from the start; with `keep`, the one shown stays until the new one comes.
+  private _refresh(keep = false): void {
     this._stopSources();
+    this._keepReport = keep && this._showsReport;
+    if (keep) this._spin(true);
     this._failed = false;
     this._retryS = RETRY_FIRST_S;
     const place = placeOf(this.env.settings);
@@ -512,6 +530,18 @@ export class WeatherWidget extends GlassCard {
       this._showShellWeather();
     } else {
       this._show('Install GNOME Weather, or choose a place in the Liquid Glass preferences');
+    }
+  }
+
+  private _loading(): void {
+    if (!this._keepReport) this._show('Loading…', true);
+  }
+
+  private _spin(on: boolean): void {
+    this._refreshIcon.remove_all_transitions();
+    this._refreshIcon.rotation_angle_z = 0;
+    if (on) {
+      (this._refreshIcon as any).ease({ rotation_angle_z: 360, duration: 900, mode: Clutter.AnimationMode.LINEAR, repeatCount: -1 });
     }
   }
 
@@ -557,7 +587,12 @@ export class WeatherWidget extends GlassCard {
     this._show(report);
   }
 
-  private _show(report: Report | string): void {
+  private _show(report: Report | string, loading = false): void {
+    if (!loading) {
+      this._keepReport = false;
+      this._spin(false);
+    }
+    this._showsReport = typeof report !== 'string';
     if (typeof report === 'string') {
       this._place.text = 'Weather';
       this._icon.icon_name = 'weather-severe-alert-symbolic';
@@ -642,7 +677,7 @@ export class WeatherWidget extends GlassCard {
       return;
     }
     if (!info.is_valid()) {
-      if (client.loading) this._show('Loading…');
+      if (client.loading) this._loading();
       else this._fail('Weather is not available right now');
       return;
     }
@@ -664,7 +699,7 @@ export class WeatherWidget extends GlassCard {
       }
       this._succeed(this._gweatherReport(info, place.name, 'Weather data by MET Norway'));
     });
-    this._show('Loading…');
+    this._loading();
     this._every(() => info.update());
   }
 
@@ -814,15 +849,15 @@ export class MediaWidget extends GlassCard {
     const button = (icon: string, method: string) => {
       const b = new St.Button({
         style_class: 'lg-control', can_focus: true,
-        child: new St.Icon({ icon_name: icon, icon_size: 20 })
+        child: new St.Icon({ gicon: ownIcon(env.path, icon), icon_size: 20 })
       });
       b.connect('clicked', () => this._call(method));
       controls.add_child(b);
       return b;
     };
-    button('media-skip-backward-symbolic', 'Previous');
-    this._playButton = button('media-playback-start-symbolic', 'PlayPause');
-    button('media-skip-forward-symbolic', 'Next');
+    button('media-previous', 'Previous');
+    this._playButton = button('media-play', 'PlayPause');
+    button('media-next', 'Next');
     this.box.add_child(row);
     this.box.add_child(controls);
 
@@ -906,7 +941,7 @@ export class MediaWidget extends GlassCard {
     const art: string = metadata['mpris:artUrl'] ?? '';
     this._art.gicon = art ? new Gio.FileIcon({ file: Gio.File.new_for_uri(art) }) : null;
     const playing = this._property(player!, 'PlaybackStatus') === 'Playing';
-    (this._playButton.child as St.Icon).icon_name = playing ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic';
+    (this._playButton.child as St.Icon).gicon = ownIcon(this.env.path, playing ? 'media-pause' : 'media-play');
     this._listen(playing);
     this.contentChanged();
   }

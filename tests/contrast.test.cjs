@@ -839,3 +839,30 @@ test('the sky look is part of what the text is measured against', () => {
   const snow = toneWith({ weather_mode: 4, weather_haze: 0.12 });
   assert.ok(tonedLuminance(20, 20, 20, snow) > tonedLuminance(20, 20, 20, plainTone) * 2);
 });
+
+test('text a card adds after its last measurement takes the colour the rest was given at once', () => {
+  class Widget {
+    constructor(children = []) { this.children = children; this.visible = true; this.style = null; }
+    get_children() { return this.children; }
+    get_style() { return this.style; }
+    set_style(style) { this.style = style; }
+    connect() { return 1; }
+  }
+  class Label extends Widget { }
+  const { AdaptiveTextColor } = load('contrastSampler.js', 'AdaptiveTextColor', {
+    Shell: { Screenshot: class { } }, St: { Widget, Label, Icon: class extends Widget { } },
+    GLib: { get_monotonic_time: () => 0 }, isActorValid: () => true,
+    adaptiveColorTweener: { cancel() { }, isAnimating: () => false },
+    hexToRgb: hex => ({ r: parseInt(hex.slice(1, 3), 16), g: parseInt(hex.slice(3, 5), 16), b: parseInt(hex.slice(5, 7), 16) }),
+  });
+  const old = new Label(), root = new Widget([old]);
+  const text = new AdaptiveTextColor(() => [root], () => [], null, 'test');
+  text._timerId = 1;
+  text._apply(old, '#1a1a1a', true, 0);
+  text._color = '#1a1a1a';
+  const added = new Label();
+  root.children.push(added);
+  text.adopt();
+  assert.equal(added.style, old.style);
+  assert.match(added.style, /rgba\(26, 26, 26/);
+});

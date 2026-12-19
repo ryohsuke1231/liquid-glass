@@ -800,6 +800,8 @@ export class AdaptiveTextColor {
     _pending = 0;
     // Each colored actor's own inline style, put back by clear().
     _styled = new Map();
+    // The color the text was last given.
+    _color = '';
 
     constructor(_roots, _glasses, _logger, _label, _options = {}) {
         this._roots = _roots;
@@ -839,6 +841,21 @@ export class AdaptiveTextColor {
         this._sampler.invalidate();
     }
 
+    // Gives text that came since the last measurement the color the rest was given, at once, rather than the
+    // theme's until the next measurement.
+    adopt() {
+        if (!this._timerId || !this._color || this._options.ownColor)
+            return;
+        const targets = [];
+        for (const root of this._roots())
+            collectText(root, targets);
+        const batch = GLib.get_monotonic_time();
+        for (const actor of targets) {
+            if (!this._styled.has(actor))
+                this._apply(actor, this._color, true, batch);
+        }
+    }
+
     // True while any of this surface's text actors are being recolored. Layouts
     // that derive geometry from those actors can hold their last stable bounds.
     isAnimating() {
@@ -868,8 +885,10 @@ export class AdaptiveTextColor {
         this._sampler.chooseColorsForActors(targets, this._config, null, () => glasses().reduce((sum, g) => sum + (g.paintCount ?? NaN), 0), glasses)
             .then(colors => {
             const batch = GLib.get_monotonic_time();
-            for (const [actor, color] of colors)
+            for (const [actor, color] of colors) {
                 this._apply(actor, color, skip, batch);
+                this._color = color;
+            }
         })
             .catch(e => this._logger.error(`[Liquid Glass] ${this._label} text color update failed: ${e}`))
             .finally(() => { this._inFlight = false; });
@@ -951,6 +970,7 @@ export class AdaptiveTextColor {
     /** Stops measuring and gives every actor its own style back. */
     clear() {
         this.stop();
+        this._color = '';
         for (const [actor, entry] of this._styled) {
             adaptiveColorTweener.cancel(actor);
             actor.disconnect(entry.destroyId);

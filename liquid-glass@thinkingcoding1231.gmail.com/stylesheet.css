@@ -377,6 +377,14 @@
     background-color: rgba(255, 255, 255, 0.18);
 }
 
+.liquid-glass-desktop-card .lg-header {
+    spacing: 8px;
+}
+
+.liquid-glass-desktop-card .lg-refresh {
+    padding: 3px;
+}
+
 .liquid-glass-clock-date {
     color: #ffffff;
     font-weight: bold;

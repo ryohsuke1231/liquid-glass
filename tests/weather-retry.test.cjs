@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const NAMES = ['Clutter', 'Gio', 'St', 'GLib', 'Pango', 'Shell', 'GWeather', 'Soup', 'Cairo', 'Main', 'formatTime',
+const NAMES = ['Clutter', 'Gio', 'Graphene', 'St', 'GLib', 'Pango', 'Shell', 'GWeather', 'Soup', 'Cairo', 'Main', 'formatTime',
   'BackdropGlass', 'ensureGlassAllocated', 'isActorValid', 'hexToColorArray', 'addFrameTicker', 'removeFrameTicker',
   'AdaptiveTextColor', 'sanitizeColorPreference', 'verticalBoxParams', 'ContentLens'];
 
@@ -80,12 +80,21 @@ test('the network coming up asks at once after a failure, and a forecast resets 
   assert.equal([...timers.values()][0].seconds, 15);
 });
 
-test('the weather card offers a refresh in its menu', () => {
-  const { widget } = fixture();
-  let refreshed = 0;
-  widget._refresh = () => refreshed++;
-  const actions = widget.menuActions();
-  assert.deepEqual(actions.map(([label]) => label), ['Refresh Weather']);
-  actions[0][1]();
-  assert.equal(refreshed, 1);
+test('asked again from its button, the card keeps the forecast it shows until the new one comes', () => {
+  const { widget, shown } = fixture();
+  const spins = [];
+  Object.assign(widget, {
+    _stopSources: () => { }, _spin: on => spins.push(on), _shellClient: () => null,
+    env: { settings: { get_value: () => ({ deepUnpack: () => ['Here', 1, 2] }) } },
+  });
+  let started = 0;
+  widget._startOpenMeteo = () => { started++; widget._loading(); };
+  widget._showsReport = true;
+  widget._refresh(true);
+  assert.equal(started, 1);
+  assert.deepEqual(shown, [], 'no Loading… over the forecast');
+  assert.deepEqual(spins, [true]);
+  // A new place has nothing to keep.
+  widget._refresh();
+  assert.deepEqual(shown, ['Loading…']);
 });

@@ -4734,6 +4734,26 @@ export default class LgDriver extends Extension {
         await sleep(2500 + (i * 137) % 700);
         log(`widgetcolors: round ${i} ${colours()}`);
       }
+      // The card's own refresh button: the forecast stays and every frame's text has one colour.
+      const refresh = findActors(weather, a => a instanceof St.Button && a.has_style_class_name('lg-refresh'))[0];
+      const texts = () => findActors(weather, a => a instanceof St.Label).length;
+      const seen = new Set();
+      let loading = false;
+      // The loading text may last less than a poll, so every label that stays is watched.
+      const watched = findActors(weather, a => a instanceof St.Label).map(label =>
+        [label, label.connect('notify::text', () => { if (label.text === 'Loading…') loading = true; })]);
+      refresh?.emit('clicked', 1);
+      for (let t = 0; t < 120; t++) {
+        await sleep(50);
+        const now = colours();
+        if (now.includes(' ')) seen.add(now);
+      }
+      for (const [label, id] of watched) label.disconnect(id);
+      log(`widgetcolors: refresh button=${!!refresh} labels=${texts()} loading shown=${loading} mixed frames=${[...seen].join('|') || 'none'} ` +
+        `${refresh && !loading && seen.size === 0 ? 'OK' : 'NG'}`);
+      const cardRect = [...weather.get_transformed_position(), ...weather.get_transformed_size()].map(Math.round);
+      log(`widgetcolors: card at ${cardRect} mapped=${weather.mapped} opacity=${weather.opacity}`);
+      await shot('widgetcolors-card', cardRect);
       await shot('widgetcolors', [m.x, m.y, m.width, m.height]);
     }
     if (parts.includes('osdreshow')) {
