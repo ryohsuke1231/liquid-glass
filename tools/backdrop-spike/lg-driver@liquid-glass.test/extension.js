@@ -3450,7 +3450,9 @@ export default class LgDriver extends Extension {
     const inBar = () => boxes.reduce((n, box) => n + box.get_n_children(), 0);
     const inDock = () => findActors(Main.layoutManager.uiGroup, a => a.has_style_class_name?.('liquid-glass-dock-bar'))
       .reduce((n, box) => n + box.get_n_children(), 0);
-    const state = () => `bar=${inBar()} dock=${inDock()} panelBox=${Main.layoutManager.panelBox.visible}`;
+    // The top of the primary monitor's work area: maximized windows reach the screen's edge while the bar is held.
+    const workTop = () => Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex).y - m.y;
+    const state = () => `bar=${inBar()} dock=${inDock()} panelBox=${Main.layoutManager.panelBox.visible} workTop=${workTop()}`;
     const before = inBar();
     settings.set_boolean('dock-attach-to-edge', true);
     settings.set_boolean('dock-menus-grow', true);
@@ -3459,7 +3461,7 @@ export default class LgDriver extends Extension {
     // The buttons' highlight is a pill in the middle of the dock, cut out by the generated borders.
     const quick = panel.statusArea.quickSettings;
     const pill = quick.height - 2 * quick.get_theme_node().get_border_width(St.Side.TOP);
-    const on = inBar() === 0 && inDock() === before && !Main.layoutManager.panelBox.visible && pill <= 46;
+    const on = inBar() === 0 && inDock() === before && !Main.layoutManager.panelBox.visible && pill <= 46 && workTop() === 0;
     log(`dockbar on: ${state()} pill=${pill} of ${quick.height} order=${settings.get_strv('dock-bar-order')} ${on ? 'OK' : 'NG'}`);
     const full = [m.x, m.y, m.width, m.height];
     await shot('dockbar-on', full);
@@ -3483,7 +3485,7 @@ export default class LgDriver extends Extension {
     settings.set_boolean('top-bar-in-dock', false);
     await sleep(1500);
     const off = inBar() === before && inDock() === 0 && Main.layoutManager.panelBox.visible &&
-      panel.statusArea.activities.container.visible;
+      panel.statusArea.activities.container.visible && workTop() >= Main.layoutManager.panelBox.height;
     log(`dockbar off: ${state()} ${off ? 'OK' : 'NG'}`);
     await shot('dockbar-off', full);
     // An icon left off the quick settings button stays hidden, and comes back with the setting.
@@ -4664,7 +4666,9 @@ export default class LgDriver extends Extension {
     if (this._dockBarButtons) {
       const back = [Main.panel._leftBox, Main.panel._centerBox, Main.panel._rightBox].reduce((n, box) => n + box.get_n_children(), 0);
       const shown = Main.layoutManager.panelBox.visible;
-      log(`dockbar disabled: bar=${back} panelBox=${shown} ${back === this._dockBarButtons && shown ? 'OK' : 'NG'}`);
+      const top = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex).y - m.y;
+      const ok = back === this._dockBarButtons && shown && top >= Main.layoutManager.panelBox.height;
+      log(`dockbar disabled: bar=${back} panelBox=${shown} workTop=${top} ${ok ? 'OK' : 'NG'}`);
     }
     Main.extensionManager.enableExtension(LG_UUID);
     await sleep(4000);

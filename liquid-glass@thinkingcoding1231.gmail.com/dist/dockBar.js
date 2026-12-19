@@ -110,6 +110,19 @@ function findDash(actor) {
  * There is one set of buttons. With docks on several monitors they are in one of them, the host, and move into a
  * dock as the pointer comes onto its ends. The other docks show clones.
  */
+// The shell keeps the strut of a hidden bar, which would leave its height empty above maximized windows. Returns the
+// tracking entry whose strut was let go, to give it back when the bar shows again.
+function releaseStrut(box) {
+    const layout = Main.layoutManager;
+    const entry = layout._trackedActors.find((data) => data.actor === box);
+    if (!entry?.affectsStruts)
+        return null;
+    entry.affectsStruts = false;
+    // A bar hidden already (under a fullscreen window) gets no notify::visible from hide().
+    layout._queueUpdateRegions();
+    return entry;
+}
+
 export class DockBarManager {
     _settings;
     _logger;
@@ -121,6 +134,7 @@ export class DockBarManager {
     // whether its owner would have it shown.
     _leftOut = new Map();
     // The top bars' boxes held hidden, with the handler that hides each again.
+    // Each held bar's notify::visible handler, and the shell's tracking entry whose strut was let go while it is hidden.
     _held = new Map();
     _disconnects = [];
     _idleId = 0;
@@ -303,23 +317,26 @@ export class DockBarManager {
                     boxes.add(box);
             }
         }
-        for (const [box, id] of [...this._held]) {
+        for (const [box, { id, strut }] of [...this._held]) {
             if (boxes.has(box))
                 continue;
             this._held.delete(box);
             if (!isActorValid(box))
                 continue;
             box.disconnect(id);
+            if (strut)
+                strut.affectsStruts = true;
             box.show();
         }
         for (const box of boxes) {
             if (this._held.has(box))
                 continue;
             // The shell shows the bar's box again after a fullscreen window, and Hide Top Bar on edge pressure.
-            this._held.set(box, box.connect('notify::visible', () => {
+            const id = box.connect('notify::visible', () => {
                 if (box.visible)
                     box.hide();
-            }));
+            });
+            this._held.set(box, { id, strut: releaseStrut(box) });
             box.hide();
         }
         setTopBarsHeld(this._held.size > 0);
