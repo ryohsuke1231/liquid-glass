@@ -152,7 +152,7 @@ A significant part of this codebase was written with the help of AI coding assis
 - [x] Ship four condensed clock fonts, and give every desktop item a Position menu
 - [x] Menus that grow out of their button as in liquid-dom, with their items seen through the glass; tall clock digits that keep their stroke width
 - [x] Sound bars on the Now playing widget; menus that grow as one drop of glass; tall clock digits that grow evenly
-- [x] Choose how the clock's digits grow taller (evenly or along their upright strokes), and make them in a process of their own so the shell never stalls for them
+- [x] Make the clock's digits in a process of their own so the shell never stalls for them
 - [x] Snapping guides for moving the clock and the widgets
 - [x] Move, stretch and scale the clock with the arrow keys while its frame is shown
 - [x] Glass application icons in the dock and the launcher (tinted, mono, clear)

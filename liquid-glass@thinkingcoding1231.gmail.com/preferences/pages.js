@@ -944,10 +944,6 @@ function addClockShape(group, controls) {
   controls.number(group, 'Size', ['glass-clock-size'], 48, 960, 1, '', { slider: true });
   controls.number(group, 'Width', ['glass-clock-stretch'], 0.3, 4, 0.01, '', { slider: true });
   controls.number(group, 'Height', ['glass-clock-height'], 1, 3, 0.01, '', { slider: true });
-  controls.choice(group, 'Taller digits', [
-    { title: 'Evenly', patch: { 'glass-clock-tall-style': 'even' } },
-    { title: 'Along upright strokes', patch: { 'glass-clock-tall-style': 'upright' } },
-  ], 'How the digits grow when the height is above 1', false);
   fontRows(group, controls);
   const dateShown = () => controls.settings.get_boolean('glass-clock-show-date');
   const dateRows = [

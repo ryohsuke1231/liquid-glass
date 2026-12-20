@@ -1569,7 +1569,7 @@ const MEASURE_HEIGHT = 240;
 
 /**
  * Distance fields of single glyphs of `face`, stretched `stretch` times as
- * wide and made `height` times as tall in `style`, built on first use.
+ * wide and made `height` times as tall, built on first use.
  * `range` is how far (px) from the outline the fields reach. The work is
  * done in steps between which the main loop runs (see pause()).
  */
@@ -1578,7 +1578,6 @@ export class GlyphFields {
     range;
     stretch;
     height;
-    style;
     _glyphs = new Map();
     // Cancels the reads still running when the fields are no longer wanted.
     cancellable = new Gio.Cancellable();
@@ -1591,12 +1590,11 @@ export class GlyphFields {
     // The pauses waiting for the main loop, and how to give each up.
     _pauses = new Map();
 
-    constructor(_face, range, stretch = 1, height = 1, style = 'even') {
+    constructor(_face, range, stretch = 1, height = 1) {
         this._face = _face;
         this.range = range;
         this.stretch = stretch;
         this.height = height;
-        this.style = style;
         this._band = _face.digitBand();
         this.digitHeight = Math.max(this._band[1] - this._band[0], 1);
         this.cancellable.connect(() => {
@@ -1627,10 +1625,9 @@ export class GlyphFields {
         });
     }
 
-    // How the glyphs are made taller, in px at the font's size. Evenly, a glyph is drawn `height` times
-    // as tall about the top of the digits, its strokes then pulled back to their own width; the upright
-    // style spaces the rows of the digits that have upright strokes. The colon's dots are always even, so
-    // they stay round.
+    // How the glyphs are made taller, in px at the font's size. The digits' rows are spaced out, mostly along
+    // their upright strokes. The colon is drawn `height` times as tall about the top of the digits, its strokes
+    // then pulled back to their own width, so its dots stay round.
     _tallness() {
         if (this._tall)
             return this._tall;
@@ -1641,8 +1638,7 @@ export class GlyphFields {
             const h = this.digitHeight;
             const [top] = this._band;
             const even = { even: true, scale: this.height, center: top, pen };
-            const digits = this.style === 'upright'
-                ? { even: false, top, bottom: this._band[1], extra: Math.round((this.height - 1) * h), pen } : even;
+            const digits = { even: false, top, bottom: this._band[1], extra: Math.round((this.height - 1) * h), pen };
             return { digits, colon: even };
         })();
         // Measured again next time when it failed.
@@ -1910,7 +1906,7 @@ const MAX_BAND = 22;
 const LENS_SOFTNESS = 0.35;
 
 export function fontKey(r) {
-    return `${r.font}|${r.size}|${r.stretch}|${r.height}|${r.style}`;
+    return `${r.font}|${r.size}|${r.stretch}|${r.height}`;
 }
 
 /** Makes digits, keeping the glyphs of the last font asked for. */
@@ -1925,7 +1921,7 @@ export class DigitsMaker {
         if (key !== this._key || !this._fields) {
             this._fields?.then(old => old.cancellable.cancel(), () => { });
             this._key = key;
-            this._fields = this._face(request).then(face => new GlyphFields(face, FIELD_RANGE, request.stretch, request.height, request.style));
+            this._fields = this._face(request).then(face => new GlyphFields(face, FIELD_RANGE, request.stretch, request.height));
             this._fields.catch(() => {
                 if (this._key === key)
                     this._fields = null;

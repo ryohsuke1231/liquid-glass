@@ -4097,7 +4097,6 @@ export default class LgDriver extends Extension {
       settings.set_int('glass-clock-size', Number(GLib.getenv('LG_DRV_CLOCK_SIZE') ?? 240));
       settings.set_double('glass-clock-height', Number(GLib.getenv('LG_DRV_CLOCK_HEIGHT') ?? 1));
       settings.set_double('glass-clock-stretch', Number(GLib.getenv('LG_DRV_CLOCK_STRETCH') ?? 1));
-      settings.set_string('glass-clock-tall-style', GLib.getenv('LG_DRV_CLOCK_STYLE') ?? 'even');
       const font = GLib.getenv('LG_DRV_CLOCK_FONT');
       if (font !== null) settings.set_string('glass-clock-font', font);
       const {GlassClock} = await this._lgModule('desktop/clock.js');
@@ -4164,8 +4163,6 @@ export default class LgDriver extends Extension {
       settings.set_int('glass-clock-size', Number(GLib.getenv('LG_DRV_CLOCK_SIZE') ?? 240));
       settings.set_double('glass-clock-height', Number(GLib.getenv('LG_DRV_CLOCK_HEIGHT') ?? 1));
       settings.set_double('glass-clock-stretch', Number(GLib.getenv('LG_DRV_CLOCK_STRETCH') ?? 1.3));
-      const tall = GLib.getenv('LG_DRV_CLOCK_TALL');
-      if (tall !== null) settings.set_string('glass-clock-tall-style', tall);
       const font = GLib.getenv('LG_DRV_CLOCK_FONT');
       if (font !== null) settings.set_string('glass-clock-font', font);
       // $LG_DRV_CLOCK_DATE=1 shows the date above it; $LG_DRV_CLOCK_DATE_GLASS picks whether the date is glass.

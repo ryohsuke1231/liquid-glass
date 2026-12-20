@@ -407,9 +407,9 @@ test('the desktop page keeps the clock switch, time format, date and wallpaper d
   const group = f.window.children[0].children.find(group => group.title === 'Desktop clock');
   const titles = group.children.map(row => row.title);
   for (const title of ['Blur', 'Tint strength', 'Tint', 'Brightness', 'Contrast', 'Saturation', 'Place', 'Size', 'Width', 'Height',
-    'Taller digits', 'Font', 'Weight'])
+    'Font', 'Weight'])
     assert.ok(titles.includes(title), title);
-  for (const title of ['Corners', 'Outline']) assert.ok(!titles.includes(title), title);
+  for (const title of ['Corners', 'Outline', 'Taller digits']) assert.ok(!titles.includes(title), title);
   group.children.find(row => row.title === 'Saturation').value = 1.5;
   assert.deepEqual(f.writes.at(-1), {'glass-clock-saturation': 1.5});
 });

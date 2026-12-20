@@ -1451,9 +1451,6 @@ export function mixedFace(own: TrueTypeFont, face: TextFace, fallback: TextFace)
   };
 }
 
-/** How the clock's digits are made taller: evenly, or along their upright strokes. */
-export type TallStyle = 'even' | 'upright';
-
 // How glyphs are made taller, in px at the size they are drawn at: evenly,
 // y drawn at center + scale * (y - center), or along their upright strokes,
 // rows top to bottom made extra px taller (see growUpright()). Either way
@@ -1542,7 +1539,7 @@ const MEASURE_HEIGHT = 240;
 
 /**
  * Distance fields of single glyphs of `face`, stretched `stretch` times as
- * wide and made `height` times as tall in `style`, built on first use.
+ * wide and made `height` times as tall, built on first use.
  * `range` is how far (px) from the outline the fields reach. The work is
  * done in steps between which the main loop runs (see pause()).
  */
@@ -1559,8 +1556,7 @@ export class GlyphFields {
   // The pauses waiting for the main loop, and how to give each up.
   private _pauses = new Map<number, (error: GLib.Error) => void>();
 
-  constructor(private _face: TextFace, readonly range: number, readonly stretch = 1, readonly height = 1,
-    readonly style: TallStyle = 'even') {
+  constructor(private _face: TextFace, readonly range: number, readonly stretch = 1, readonly height = 1) {
     this._band = _face.digitBand();
     this.digitHeight = Math.max(this._band[1] - this._band[0], 1);
     this.cancellable.connect(() => {
@@ -1591,10 +1587,9 @@ export class GlyphFields {
     });
   }
 
-  // How the glyphs are made taller, in px at the font's size. Evenly, a glyph is drawn `height` times
-  // as tall about the top of the digits, its strokes then pulled back to their own width; the upright
-  // style spaces the rows of the digits that have upright strokes. The colon's dots are always even, so
-  // they stay round.
+  // How the glyphs are made taller, in px at the font's size. The digits' rows are spaced out, mostly along
+  // their upright strokes. The colon is drawn `height` times as tall about the top of the digits, its strokes
+  // then pulled back to their own width, so its dots stay round.
   private _tallness(): Promise<{ digits: Tallness, colon: Tallness } | null> {
     if (this._tall) return this._tall;
     if (this.height <= 1) return this._tall = Promise.resolve(null);
@@ -1603,8 +1598,7 @@ export class GlyphFields {
       const h = this.digitHeight;
       const [top] = this._band;
       const even: Tallness = { even: true, scale: this.height, center: top, pen };
-      const digits: Tallness = this.style === 'upright'
-        ? { even: false, top, bottom: this._band[1], extra: Math.round((this.height - 1) * h), pen } : even;
+      const digits: Tallness = { even: false, top, bottom: this._band[1], extra: Math.round((this.height - 1) * h), pen };
       return { digits, colon: even };
     })();
     // Measured again next time when it failed.
@@ -1871,7 +1865,6 @@ export interface DigitsRequest {
   size: number;
   stretch: number;
   height: number;
-  style: TallStyle;
   text: string;
   // Whether the ink's bounds are needed (the date's glass is placed by them).
   ink?: boolean;
@@ -1893,7 +1886,7 @@ export interface Digits {
 }
 
 export function fontKey(r: DigitsRequest): string {
-  return `${r.font}|${r.size}|${r.stretch}|${r.height}|${r.style}`;
+  return `${r.font}|${r.size}|${r.stretch}|${r.height}`;
 }
 
 /** Makes digits, keeping the glyphs of the last font asked for. */
@@ -1909,7 +1902,7 @@ export class DigitsMaker {
       this._fields?.then(old => old.cancellable.cancel(), () => { });
       this._key = key;
       this._fields = this._face(request).then(face =>
-        new GlyphFields(face, FIELD_RANGE, request.stretch, request.height, request.style));
+        new GlyphFields(face, FIELD_RANGE, request.stretch, request.height));
       this._fields.catch(() => {
         if (this._key === key) this._fields = null;
       });

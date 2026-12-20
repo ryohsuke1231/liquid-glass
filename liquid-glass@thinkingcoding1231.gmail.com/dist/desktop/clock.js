@@ -122,7 +122,7 @@ export class GlassClock {
         connectClicks(this.actor, () => { }, (x, y) => env.menu(this, x, y));
         this._adaptive = new AdaptiveTextColor(() => [this._date], () => [this._glass], env.logger, 'clock');
         const watch = (key, fn) => this._settingsIds.push(env.settings.connect(`changed::${key}`, fn));
-        for (const key of ['glass-clock-font', 'glass-clock-size', 'glass-clock-stretch', 'glass-clock-height', 'glass-clock-tall-style'])
+        for (const key of ['glass-clock-font', 'glass-clock-size', 'glass-clock-stretch', 'glass-clock-height'])
             watch(key, () => {
                 this._fitShown();
                 this._queueFont();
@@ -250,7 +250,7 @@ export class GlassClock {
     _dateRequest() {
         return {
             extensionPath: this._env.path, font: this._dateFontDescription(), size: this._dateFontSize(),
-            stretch: 1, height: 1, style: 'even', ink: true,
+            stretch: 1, height: 1, ink: true,
         };
     }
 
@@ -378,10 +378,9 @@ export class GlassClock {
 
     _wantedFont() {
         const s = this._env.settings;
-        const style = s.get_string('glass-clock-tall-style') === 'upright' ? 'upright' : 'even';
         return {
             extensionPath: this._env.path, font: this._fontDescription(), size: s.get_int('glass-clock-size'),
-            stretch: s.get_double('glass-clock-stretch'), height: s.get_double('glass-clock-height'), style,
+            stretch: s.get_double('glass-clock-stretch'), height: s.get_double('glass-clock-height'),
         };
     }
 
@@ -393,7 +392,7 @@ export class GlassClock {
             return;
         const wanted = this._wantedFont();
         let grow = [1, 1];
-        if (wanted.font === shown.font && wanted.style === shown.style) // Only when the font and style (along upright or just stretch) are the same
+        if (wanted.font === shown.font)
             grow = [wanted.size * wanted.stretch / (shown.size * shown.stretch), wanted.size * wanted.height / (shown.size * shown.height)];
         // The field's margin for the shadow stays as wide. result = ((width, height) - shadow margin * 2) * scale + shadow margin
         const size = this._shownSize.map((v, i) => Math.max(v - 2 * FIELD_RANGE, 1) * grow[i] + 2 * FIELD_RANGE);
