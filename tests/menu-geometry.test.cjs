@@ -91,3 +91,46 @@ test('menu opening animation and configured scale still scale the allocated body
     assert.ok(Math.abs(height - (body.height * scale * 0.8 + 40)) < 1e-9);
   }
 });
+
+function capsuleFixture() {
+  class Widget {}
+  const St = { Widget, Side: { LEFT: 0, RIGHT: 1, TOP: 2, BOTTOM: 3 } };
+  const actors = loadModule(path.join(dist, 'actors.js'), { St, Main: {} });
+  const actor = (Kind, rect, borders = [0, 0, 0, 0]) => Object.assign(new Kind(), {
+    mapped: true, width: rect[2], height: rect[3],
+    get_transformed_position: () => rect.slice(0, 2),
+    get_transformed_size: () => rect.slice(2),
+    get_theme_node: () => ({ get_border_width: side => borders[side] }),
+  });
+  return { St, actors, actor };
+}
+
+test('a button capsule leaves out the theme border of a widget', () => {
+  const { St, actors, actor } = capsuleFixture();
+  assert.deepEqual(actors.buttonCapsuleRect(actor(St.Widget, [100, 0, 80, 32], [4, 4, 2, 2])), [104, 2, 72, 28]);
+});
+
+test('a menu anchored to a plain Clutter actor takes its rect without asking for a theme node', () => {
+  const { actors } = capsuleFixture();
+  const plain = { width: 40, height: 20, get_transformed_position: () => [10, 20], get_transformed_size: () => [40, 20] };
+  assert.deepEqual(actors.buttonCapsuleRect(plain), [10, 20, 40, 20]);
+});
+
+test('a menu opened at the pointer from a 1x1 actor grows out of a drop there', () => {
+  const { St, actors } = capsuleFixture();
+  const bindings = {
+    St: { ...St, ThemeContext: { get_for_stage: () => ({ scale_factor: 1 }) } },
+    global: { stage: {} }, Main: {}, ...actors, isActorValid: () => true,
+  };
+  const code = fs.readFileSync(path.join(dist, 'uiManager.js'), 'utf8')
+    .replace(/^import[\s\S]*?;\n/gm, '').replace(/^export /gm, '');
+  const Manager = new Function(...Object.keys(bindings), `${code}; return UIManager;`)(...Object.values(bindings));
+  const manager = Object.create(Manager.prototype);
+  // Clipboard Indicator's actor at the pointer: a Clutter.Actor, which has no get_theme_node().
+  const cursor = { mapped: true, width: 1, height: 1, get_transformed_position: () => [500, 300], get_transformed_size: () => [1, 1] };
+  Object.assign(manager, { _openedFrom: null, menu: { sourceActor: cursor } });
+  const [x, y, w, h] = manager._buttonRect();
+  assert.equal(w, h);
+  assert.ok(w > 1);
+  assert.deepEqual([x + w / 2, y + h / 2], [500, 300]);
+});

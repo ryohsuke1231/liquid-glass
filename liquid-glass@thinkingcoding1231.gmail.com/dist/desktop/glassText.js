@@ -11,6 +11,7 @@ import Pango from 'gi://Pango';
 import PangoCairo from 'gi://PangoCairo';
 import Cairo from 'cairo';
 import { TrueTypeFont, traceGlyph, bundledFontFile } from './fonts.js';
+import { glyphOutline, growOutline } from './tallOutline.js';
 import { decodePng } from '../imaging.js';
 // Glyphs are drawn this many times larger and their fields scaled down, for
 // sub-pixel accurate edges.
@@ -234,11 +235,17 @@ export async function softenedInSteps(field, sigma, pause) {
 const SIDE_NORMAL = 0.9;
 // How far (px) the traced outline may stray from the pixels' edge.
 const TRACE_TOLERANCE = 0.2;
+// A tall glyph's outline is seen through the glass, where its facets show, so it keeps more points.
+const TALL_TOLERANCE = 0.02;
 // Corners rounded off by less than this many strokes are made sharp (see sharpenCorners()).
-const CORNER_SIZE = 0.3;
+const CORNER_SIZE = 0.5;
 // A corner whose moved lines meet further out than this many times the move
 // is too sharp to keep; it is cut off between them instead.
 const MITER_LIMIT = 6;
+// Where the two pieces at a point turn by less than about 20 degrees (the cosine
+// of their normals is above this), the point is not a corner: its move is taken
+// along its own normal, so a curve the move varies along does not come out wavy.
+const SMOOTH_JOIN = 0.94;
 
 // The mean of the middle half of `values`: one side of a stroke may reach
 // its middle and the other not, and joins and ends are far off either way.
@@ -371,9 +378,9 @@ export function traceOutlines(alpha, w, h) {
     return loops;
 }
 
-// Keeps the points of a closed loop that it cannot do without to stay
+// The indices of the points of a closed loop that it cannot do without to stay
 // within `tolerance` px (Douglas-Peucker).
-function simplify(loop, tolerance) {
+function simplifyKeep(loop, tolerance) {
     const n = loop.length / 2;
     const far = (from) => {
         let best = from, bestD = -1;
@@ -407,11 +414,15 @@ function simplify(loop, tolerance) {
         keep[worst] = 1;
         stack.push([i, worst], [worst, j]);
     }
-    const out = [];
+    const kept = [];
     for (let i = 0; i < n; i++)
         if (keep[i])
-            out.push(loop[2 * i], loop[2 * i + 1]);
-    return out;
+            kept.push(i);
+    return kept;
+}
+
+function pointsAt(loop, indices) {
+    return indices.flatMap(i => [loop[2 * i], loop[2 * i + 1]]);
 }
 
 // A corner that is rounded off a little (by the font, or by anti-aliasing)
@@ -420,12 +431,19 @@ function simplify(loop, tolerance) {
 // `limit` px between two at least twice as long, which turn by more than
 // CORNER_TURN, are put back to the corner where the long ones' lines cross,
 // when that is about where the short ones are.
+const CORNER_COARSE = 0.6;
 const CORNER_TURN = 0.5;
+// ...and when the long ones' lines cross within that length of them; within CORNER_REACH times it when they
+// turn by more than CORNER_ACUTE, where the lines of a narrow wedge cross a long way past its rounded tip.
+const CORNER_ACUTE = 2.3;
+const CORNER_REACH = 3;
 
-function sharpenCorners(loop, limit) {
+// The runs of `loop` (see above) and the corner each is put back to, by the index its first point has.
+function cornerRuns(loop, limit) {
+    const corners = new Map();
     const n = loop.length / 2;
     if (n < 4)
-        return loop;
+        return corners;
     const pt = (k) => [loop[2 * ((k % n + n) % n)], loop[2 * ((k % n + n) % n) + 1]];
     const lengths = Array.from({ length: n }, (_, k) => Math.hypot(pt(k + 1)[0] - pt(k)[0], pt(k + 1)[1] - pt(k)[1]));
     const long = (k) => lengths[(k % n + n) % n] >= limit;
@@ -433,9 +451,7 @@ function sharpenCorners(loop, limit) {
     while (first < n && !long(first))
         first++;
     if (first === n)
-        return loop;
-    // The corner that replaces vertices k..m + 1, by k.
-    const corners = new Map();
+        return corners;
     for (let k = first + 1; k < first + n; k++) {
         if (long(k))
             continue;
@@ -452,37 +468,50 @@ function sharpenCorners(loop, limit) {
             if (turn >= CORNER_TURN) {
                 const t = ((b0[0] - a1[0]) * vy - (b0[1] - a1[1]) * vx) / det;
                 const at = [a1[0] + ux * t, a1[1] + uy * t];
-                if (Math.hypot(at[0] - (a1[0] + b0[0]) / 2, at[1] - (a1[1] + b0[1]) / 2) <= run)
+                if (Math.hypot(at[0] - (a1[0] + b0[0]) / 2, at[1] - (a1[1] + b0[1]) / 2) <= (turn >= CORNER_ACUTE ? CORNER_REACH : 1) * run) {
                     corners.set(k % n, { end: m % n, at });
+                }
             }
         }
         k = next;
     }
-    if (!corners.size)
-        return loop;
-    const out = [];
-    for (let i = 0, k = first; i < n; i++, k = (k + 1) % n) {
-        const corner = corners.get(k);
-        if (!corner) {
-            out.push(...pt(k));
-            continue;
+    return corners;
+}
+
+// The points of `loop` at the indices `kept`, with the corners found on its coarse outline put back.
+function sharpenCorners(loop, kept, limit) {
+    const n = loop.length / 2;
+    const coarse = simplifyKeep(loop, CORNER_COARSE);
+    // The corner that replaces each point of a run.
+    const cornerAt = new Map();
+    for (const [k, { end, at }] of cornerRuns(pointsAt(loop, coarse), limit)) {
+        for (let i = coarse[k];; i = (i + 1) % n) {
+            cornerAt.set(i, at);
+            if (i === coarse[end])
+                break;
         }
-        out.push(...corner.at);
-        // Vertices k + 1 to the end of the run go with it.
-        const skip = (corner.end - k + n) % n;
-        i += skip;
-        k = (k + skip) % n;
     }
-    return out;
+    const points = [];
+    const placed = new Set();
+    for (const i of kept) {
+        const corner = cornerAt.get(i);
+        if (!corner)
+            points.push(loop[2 * i], loop[2 * i + 1]);
+        else if (!placed.has(corner))
+            points.push(...corner);
+        if (corner)
+            placed.add(corner);
+    }
+    return points;
 }
 
 /**
  * `loop` (ink on its left) with every piece moved into the ink by
  * `move(nx, ny, x, y)` px, its normal into the ink being (nx, ny) and its
- * middle (x, y): the corners
- * where the moved pieces' lines cross. A piece the move turns round (a curve
- * or a corner tighter than the move) is dropped, and its neighbours meet
- * instead. Empty when nothing is left.
+ * middle (x, y): at a corner, where the moved pieces' lines cross; along a
+ * curve, where the piece's own normal takes it (see SMOOTH_JOIN). A piece the
+ * move turns round (a curve or a corner tighter than the move) is dropped, and
+ * its neighbours meet instead. Empty when nothing is left.
  */
 export function moveOutline(loop, move) {
     const n = loop.length / 2;
@@ -508,14 +537,35 @@ export function moveOutline(loop, move) {
             if (Math.hypot(x - cx, y - cy) <= MITER_LIMIT * Math.max(shift[a], shift[b], 0.5))
                 return [x, y];
         }
-        // Nearly in line, or too sharp a corner: between where the two lines pass the corner.
+        // Nearly in line, or a corner too sharp to keep: between where the two lines pass the corner.
         const end = (a + 1) % n;
         const [ex, ey] = [loop[2 * end], loop[2 * end + 1]];
         return [(ex + nx[a] * shift[a] + cx + nx[b] * shift[b]) / 2, (ey + ny[a] * shift[a] + cy + ny[b] * shift[b]) / 2];
     };
     const xs = new Float64Array(n), ys = new Float64Array(n);
-    for (let k = 0; k < n; k++)
-        [xs[k], ys[k]] = start(prev[k], k);
+    for (let k = 0; k < n; k++) {
+        const a = prev[k], b = k;
+        // A corner: where the two moved lines cross. Along a curve the two lines are nearly parallel, and
+        // where the move differs from one piece to the next their crossing runs far along them and leaves
+        // a wave in the outline; there the corner is taken between them instead, on the vertex's own
+        // normal, which is the same point wherever the move is even.
+        if (nx[a] * nx[b] + ny[a] * ny[b] > SMOOTH_JOIN) {
+            let [sx, sy] = [nx[a] + nx[b], ny[a] + ny[b]];
+            const sl = Math.hypot(sx, sy);
+            if (sl > 1e-6) {
+                sx /= sl;
+                sy /= sl;
+            }
+            else {
+                [sx, sy] = [nx[b], ny[b]];
+            }
+            const d = move(sx, sy, loop[2 * b], loop[2 * b + 1]);
+            [xs[k], ys[k]] = [loop[2 * b] + sx * d, loop[2 * b + 1] + sy * d];
+        }
+        else {
+            [xs[k], ys[k]] = start(a, b);
+        }
+    }
     let alive = n;
     for (let changed = true; changed && alive >= 3;) {
         changed = false;
@@ -619,20 +669,289 @@ export function fillOutlines(loops, w, h) {
     return out;
 }
 
+// The direction of the piece of a loop that starts at point `k`, as an angle.
+function edgeAngle(loop, k) {
+    const n = loop.length / 2, j = (k + 1) % n;
+    return Math.atan2(loop[2 * j + 1] - loop[2 * k + 1], loop[2 * j] - loop[2 * k]);
+}
+
+// The turn from one direction to another, in [-pi, pi].
+function angleGap(a, b) {
+    let d = a - b;
+    while (d > Math.PI)
+        d -= 2 * Math.PI;
+    while (d < -Math.PI)
+        d += 2 * Math.PI;
+    return d;
+}
+
+// Where the lines through the pieces `a` and `b` of a loop cross.
+function lineIntersection(loop, a, b) {
+    const n = loop.length / 2;
+    const [ax, ay] = [loop[2 * a], loop[2 * a + 1]];
+    const [a2x, a2y] = [loop[2 * ((a + 1) % n)], loop[2 * ((a + 1) % n) + 1]];
+    const [bx, by] = [loop[2 * b], loop[2 * b + 1]];
+    const [b2x, b2y] = [loop[2 * ((b + 1) % n)], loop[2 * ((b + 1) % n) + 1]];
+    const [ux, uy, vx, vy] = [a2x - ax, a2y - ay, b2x - bx, b2y - by];
+    const det = ux * vy - uy * vx;
+    if (Math.abs(det) < 1e-6)
+        return [(a2x + bx) / 2, (a2y + by) / 2];
+    const t = ((bx - ax) * vy - (by - ay) * vx) / det;
+    return [ax + ux * t, ay + uy * t];
+}
+
+// The runs of `loop` whose pieces all run the same way (within `spread`
+// radians) and are at least `minArc` px long, as [first edge, last edge]. The
+// scan starts where the direction changes, so no run is cut at the seam.
+function straightRuns(loop, spread, minArc) {
+    const n = loop.length / 2;
+    const angle = new Float64Array(n), length = new Float64Array(n);
+    for (let k = 0; k < n; k++) {
+        const j = (k + 1) % n;
+        length[k] = Math.hypot(loop[2 * j] - loop[2 * k], loop[2 * j + 1] - loop[2 * k + 1]);
+        angle[k] = edgeAngle(loop, k);
+    }
+    let seam = 0;
+    for (let k = 0; k < n; k++)
+        if (Math.abs(angleGap(angle[k], angle[(k + n - 1) % n])) >= spread) {
+            seam = k;
+            break;
+        }
+    const runs = [];
+    for (let seen = 0; seen < n;) {
+        const start = (seam + seen) % n;
+        let end = start, arc = length[start], count = 1;
+        while (count < n && Math.abs(angleGap(angle[(end + 1) % n], angle[start])) < spread) {
+            end = (end + 1) % n;
+            arc += length[end];
+            count++;
+        }
+        if (arc >= minArc)
+            runs.push([start, end]);
+        seen += count;
+    }
+    return runs;
+}
+
+// How close the pieces of a run must run to count as straight, and how long
+// the run must be before bending it matters. A run that strays from its own
+// chord is a shallow curve and is left as it is.
+const STRAIGHT_SPREAD = 0.015;
+const STRAIGHT_MIN = 4;
+const STRAIGHT_STRAY = 0.12;
+
+// How far (px) the points of `loop` from `s` to `e` stray from the chord
+// between the two.
+function chordStray(loop, s, e) {
+    const n = loop.length / 2;
+    const [ax, ay, bx, by] = [loop[2 * s], loop[2 * s + 1], loop[2 * e], loop[2 * e + 1]];
+    const len = Math.hypot(bx - ax, by - ay) || 1;
+    let worst = 0;
+    for (let k = (s + 1) % n; k !== e; k = (k + 1) % n)
+        worst = Math.max(worst, Math.abs((bx - ax) * (ay - loop[2 * k + 1]) - (ax - loop[2 * k]) * (by - ay)) / len);
+    return worst;
+}
+
+// A blunt tip: a short straight run whose two neighbours turn sharply, as
+// where the font rounds off the bottom of a narrow wedge (the waist of an 8,
+// the inner corner of a 3). Its rows grow with the glyph while the neighbours
+// move into the ink, and because the run has no move of its own it would
+// stretch into a long wall. It is replaced by the single point where the
+// neighbours' lines meet. A run longer than TIP_MAX times the stroke's
+// thickness is a real end of a stroke and stays.
+const TIP_MAX = 0.5;
+const TIP_TURN = 1.0;
+// How far the pieces beside the tip may turn from it before they count as the
+// sides. The pieces up to this are taken in and dropped too: the short
+// shoulders that still continue the flat would otherwise leave a step at the
+// corner.
+const TIP_SHOULDER = 0.8;
+
+function mergeFlatTips(loop, pen, scaleAt) {
+    const n = loop.length / 2;
+    if (n < 6)
+        return loop;
+    const drop = new Uint8Array(n);
+    const cornerAt = new Map();
+    for (const [s, e] of straightRuns(loop, STRAIGHT_SPREAD, 2)) {
+        const end = (e + 1) % n;
+        const before = (s + n - 1) % n;
+        // Only a notch (a turn the way the winding does not go, with the ink on
+        // the loop's left) is a tip; a rounded shoulder or the end of a stroke
+        // turns the other way and keeps its shape.
+        const turn = angleGap(edgeAngle(loop, end), edgeAngle(loop, before));
+        if (turn < TIP_TURN)
+            continue;
+        // The run's length where the font drew it, against the stroke's thickness
+        // along it.
+        let arc = 0;
+        for (let v = s;; v = (v + 1) % n) {
+            const j = (v + 1) % n;
+            arc += Math.hypot(loop[2 * j] - loop[2 * v], loop[2 * j + 1] - loop[2 * v + 1]);
+            if (v === e)
+                break;
+        }
+        const mx = (loop[2 * s] + loop[2 * e]) / 2, my = (loop[2 * s + 1] + loop[2 * e + 1]) / 2;
+        const angle = edgeAngle(loop, s);
+        const thickness = Math.hypot(pen[0] * Math.cos(angle), pen[1] * Math.sin(angle));
+        if (arc / Math.max(scaleAt(mx, my), 0.5) >= TIP_MAX * thickness)
+            continue;
+        const corner = lineIntersection(loop, before, end);
+        // Take in the shoulders that still run nearly the same way as the flat.
+        const flat = edgeAngle(loop, s);
+        let from = s, to = e;
+        for (let k = 0; k < n; k++) {
+            if (Math.abs(angleGap(edgeAngle(loop, (from + n - 1) % n), flat)) > TIP_SHOULDER)
+                break;
+            from = (from + n - 1) % n;
+        }
+        for (let k = 0; k < n; k++) {
+            if (Math.abs(angleGap(edgeAngle(loop, (to + 1) % n), flat)) > TIP_SHOULDER)
+                break;
+            to = (to + 1) % n;
+        }
+        for (let v = from;; v = (v + 1) % n) {
+            drop[v] = 1;
+            cornerAt.set(v, corner);
+            if (v === to)
+                break;
+        }
+    }
+    const out = [];
+    const placed = new Set();
+    for (let v = 0; v < n; v++) {
+        if (!drop[v]) {
+            out.push(loop[2 * v], loop[2 * v + 1]);
+            continue;
+        }
+        const corner = cornerAt.get(v);
+        if (!placed.has(corner)) {
+            out.push(corner[0], corner[1]);
+            placed.add(corner);
+        }
+    }
+    return out.length >= 6 ? out : loop;
+}
+
 /**
  * The outlines `loops` of a glyph drawn taller by `stretch`, each stroke
  * pulled back to the thickness a pen `pen` px across (upright strokes) and
  * tall (flat strokes) draws it at that angle.
  */
-export function restroke(loops, pen, stretch) {
+export function restroke(loops, pen, stretch, tolerance = TRACE_TOLERANCE) {
     const [across, tall] = pen;
-    const move = (nx, ny, _x, y) => {
-        const width = Math.hypot(across * nx, tall * ny);
-        return (Math.hypot(across * nx, stretch(y, ny, width) * tall * ny) - width) / 2;
-    };
     const corner = CORNER_SIZE * Math.min(across, tall);
-    return loops.map(loop => moveOutline(sharpenCorners(simplify(loop, TRACE_TOLERANCE), corner), move))
-        .filter(loop => loop.length);
+    return loops.map(loop => {
+        const kept = simplifyKeep(loop, tolerance);
+        const points = sharpenCorners(loop, kept, corner);
+        const move = (nx, ny, x, y) => {
+            const width = Math.hypot(across * nx, tall * ny);
+            return (Math.hypot(across * nx, stretch(y, ny, width) * tall * ny) - width) / 2;
+        };
+        return moveOutline(points, move);
+    }).filter(loop => loop.length);
+}
+
+// The outline of a tall glyph keeps the pixel trace's jitter: every point sits a fraction of a px off, so
+// the direction changes by 10 to 20 degrees from one point to the next and the glass shows it as a rough
+// edge. Between its real corners (turning by FAIR_TURN within FAIR_WINDOW px of outline) the outline is
+// resampled every FAIR_STEP px and averaged with its neighbours; the corners stay where they are.
+const FAIR_STEP = 1;
+const FAIR_WINDOW = 2;
+const FAIR_TURN = 0.7;
+const FAIR_PASSES = 4;
+
+function fairOutline(loop) {
+    const n = loop.length / 2;
+    if (n < 8)
+        return loop;
+    const px = (i) => loop[2 * ((i % n + n) % n)];
+    const py = (i) => loop[2 * ((i % n + n) % n) + 1];
+    const turn = new Float64Array(n);
+    const len = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+        const [ax, ay, bx, by] = [px(i) - px(i - 1), py(i) - py(i - 1), px(i + 1) - px(i), py(i + 1) - py(i)];
+        turn[i] = Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
+        len[i] = Math.hypot(bx, by);
+    }
+    // A corner is the point of greatest turn in a stretch where the outline turns by FAIR_TURN within
+    // FAIR_WINDOW px; jitter turns back and forth and cancels out.
+    const net = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+        let sum = turn[i];
+        for (const step of [1, -1]) {
+            let arc = 0;
+            for (let k = 1; k < n && arc < FAIR_WINDOW; k++) {
+                const j = ((i + step * k) % n + n) % n;
+                arc += step > 0 ? len[((j - 1) % n + n) % n] : len[j];
+                sum += turn[j];
+            }
+        }
+        net[i] = sum;
+    }
+    const corner = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+        if (Math.abs(net[i]) < FAIR_TURN)
+            continue;
+        let peak = true;
+        for (let k = -3; k <= 3 && peak; k++) {
+            const j = ((i + k) % n + n) % n;
+            if (j !== i && Math.abs(turn[j]) * (net[j] * net[i] > 0 ? 1 : 0) > Math.abs(turn[i]))
+                peak = false;
+        }
+        if (peak)
+            corner[i] = 1;
+    }
+    const corners = [];
+    for (let i = 0; i < n; i++)
+        if (corner[i])
+            corners.push(i);
+    if (!corners.length)
+        return fairRun(loop, 0, n, true);
+    const out = [];
+    for (let c = 0; c < corners.length; c++) {
+        const from = corners[c];
+        const to = corners[(c + 1) % corners.length] + (c + 1 === corners.length ? n : 0);
+        out.push(...fairRun(loop, from, to, false));
+    }
+    return out;
+}
+
+// The points from index `from` to `to` (past the end wraps) of `loop`, resampled and averaged, the first
+// kept and the last left to the next run; all of a closed loop with no corner at all.
+function fairRun(loop, from, to, closed) {
+    const n = loop.length / 2;
+    const pts = [];
+    for (let i = from; i <= to; i++)
+        pts.push([loop[2 * (i % n)], loop[2 * (i % n) + 1]]);
+    if (closed)
+        pts.push(pts[0]);
+    const arc = [0];
+    for (let i = 1; i < pts.length; i++)
+        arc.push(arc[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    const total = arc[arc.length - 1];
+    const count = Math.max(Math.round(total / FAIR_STEP), 1);
+    const xs = new Float64Array(count + 1), ys = new Float64Array(count + 1);
+    for (let k = 0, j = 1; k <= count; k++) {
+        const at = total * k / count;
+        while (j < pts.length - 1 && arc[j] < at)
+            j++;
+        const t = arc[j] > arc[j - 1] ? (at - arc[j - 1]) / (arc[j] - arc[j - 1]) : 0;
+        xs[k] = pts[j - 1][0] + (pts[j][0] - pts[j - 1][0]) * t;
+        ys[k] = pts[j - 1][1] + (pts[j][1] - pts[j - 1][1]) * t;
+    }
+    for (let pass = 0; pass < FAIR_PASSES; pass++) {
+        const [x0, y0] = [xs.slice(), ys.slice()];
+        for (let k = closed ? 0 : 1; k < count; k++) {
+            const [a, b] = closed ? [(k + count - 1) % count, (k + 1) % count] : [k - 1, k + 1];
+            xs[k] = (x0[a] + 2 * x0[k] + x0[b]) / 4;
+            ys[k] = (y0[a] + 2 * y0[k] + y0[b]) / 4;
+        }
+    }
+    const out = [];
+    for (let k = 0; k < count; k++)
+        out.push(xs[k], ys[k]);
+    return out;
 }
 
 /** Coverage `alpha` (`w` x `h`) of a glyph drawn `stretch` times as tall, its strokes as thick as `pen` draws them. */
@@ -661,11 +980,6 @@ const BEND_HALF = 0.12;
 // FLAT_START + FLAT_HALF.
 const FLAT_START = 1.5;
 const FLAT_HALF = 1;
-// A row whose longest stroke is this many times the glyph's usual stroke runs
-// along a horizontal one (a bar, the top of a bowl), whose thickness is kept;
-// fully past BAR_START + BAR_SPAN.
-const BAR_START = 1.4;
-const BAR_SPAN = 0.3;
 // No row costs more than BEND_COST_MAX for bending, so the sharpest rows of a
 // curve do not stand out from the rest. Rows within half a stroke of where an
 // edge starts or ends cost END_COST more: the pixels there move with
@@ -717,7 +1031,8 @@ function bandRows(alpha, w, top, bottom) {
     const longest = new Float64Array(n + 1);
     const inked = [];
     for (let r = 0; r <= n; r++) {
-        edges.push(rowEdges(alpha, w, top + r));
+        const row = rowEdges(alpha, w, top + r);
+        edges.push(row);
         let run = 0, ink = false;
         for (let x = 0, i = (top + r) * w; x < w; x++, i++) {
             run = alpha[i] >= 128 ? run + 1 : 0;
@@ -809,7 +1124,6 @@ function bandShares(rows) {
     if (m <= 0)
         return shares;
     const cost = new Float64Array(m);
-    const along = new Float64Array(m);
     for (let r = first; r <= last; r++) {
         let bend = 0, flat = 0, end = false;
         // Drawn but never covered past half: the tip of a curve.
@@ -826,10 +1140,11 @@ function bandShares(rows) {
         });
         const b = bend / BEND_HALF;
         const f = Math.max(flat - FLAT_START, 0) / FLAT_HALF;
-        const bar = Math.min(Math.max(rows.longest[r] / rows.stroke - BAR_START, 0) / BAR_SPAN, 1);
-        along[r - first] = bar;
+        // A bar grows with the curves too; the thinning gives it its own
+        // thickness back, and holding its rows would move the change of growth
+        // onto the diagonal beside it, where the outline would step.
         const bending = Math.min((1 + b * b) * (1 + f * f), BEND_COST_MAX) + (end ? END_COST : 0);
-        cost[r - first] = bending + HOLD * (bar * bar + (lone ? 1 : 0));
+        cost[r - first] = bending + HOLD * (lone ? 1 : 0);
     }
     // Ties between rows r and r + 1, through the edges that run on.
     const tie = new Float64Array(m);
@@ -844,9 +1159,7 @@ function bandShares(rows) {
             const slope = Math.abs(a + b) / 2, bend = (rows.bends[r][i] + rows.bends[r + 1][j]) / 2;
             pull = Math.max(pull, (slope / SLOPE_TIE) ** 2 + (bend / BEND_TIE) ** 2);
         });
-        // Not into a bar, which keeps its thickness however the edges that
-        // run into it grow.
-        const reach = n * pull * (1 - along[r - first]) * (1 - along[r + 1 - first]);
+        const reach = n * pull;
         tie[r - first] = reach * reach;
     }
     // Each row takes in inverse to its cost, then the ties even that out:
@@ -954,7 +1267,27 @@ export function spaceRows(loops, lands) {
             return land(from + 0.5) - land(from - 0.5);
         return (land(from + down) - land(from)) / down;
     };
-    return { loops: loops.map(loop => loop.map((v, i) => i % 2 ? land(v) : v)), stretch };
+    // The rows grow by different amounts, which bends a straight piece of the
+    // font (the side of a 4, a bar); pieces that ran straight are put back on
+    // the line between their mapped ends.
+    const mapped = loops.map(loop => {
+        const out = loop.map((v, i) => i % 2 ? land(v) : v);
+        const n = loop.length / 2;
+        for (const [s, e] of straightRuns(loop, STRAIGHT_SPREAD, STRAIGHT_MIN)) {
+            if (chordStray(loop, s, e) > STRAIGHT_STRAY)
+                continue;
+            const end = (e + 1) % n;
+            const ax = out[2 * s], ay = out[2 * s + 1], bx = out[2 * end], by = out[2 * end + 1];
+            const count = (end - s + n) % n;
+            for (let t = 1; t < count; t++) {
+                const v = (s + t) % n;
+                out[2 * v] = ax + (bx - ax) * t / count;
+                out[2 * v + 1] = ay + (by - ay) * t / count;
+            }
+        }
+        return out;
+    });
+    return { loops: mapped, stretch };
 }
 
 /**
@@ -1036,6 +1369,7 @@ export function pangoFace(description, size) {
                 return x;
             });
         }),
+        advance: text => measuring(cr => layoutFor(cr, font, text).get_pixel_size()[0]),
         digitBand: () => measuring(cr => {
             const digits = layoutFor(cr, font, '0123456789');
             const [ink] = digits.get_pixel_extents();
@@ -1075,6 +1409,7 @@ export function fileFace(font, size) {
                 return x;
             });
         },
+        advance: text => glyphs(text).reduce((sum, g) => sum + g.advance * unit, 0),
         digitBand: () => [Math.min(...glyphs('0123456789').map(g => ascent - g.yMax * unit)), ascent],
         draw: (cr, text, scale) => {
             const s = unit * scale;
@@ -1084,6 +1419,68 @@ export function fileFace(font, size) {
                 pen += g.advance * s;
             }
             cr.fill();
+        },
+        outline: (ch, scale, stretch) => glyphOutline(font.glyph(ch.codePointAt(0)), unit * scale, stretch, font.ascender * unit * scale, font.unitsPerEm),
+    };
+}
+
+/**
+ * A shipped font for the characters it has, and Pango (which finds a font
+ * for them) for the rest: the clock's date may be in a language the shipped
+ * font has no letters for. Each stretch of one font is laid out as a whole,
+ * so a script that joins its letters is still shaped.
+ */
+export function mixedFace(own, face, fallback) {
+    const faceFor = (ch) => own.hasCodePoint(ch.codePointAt(0)) ? face : fallback;
+    const runs = (text) => {
+        const out = [];
+        for (const ch of text) {
+            const f = faceFor(ch);
+            const last = out[out.length - 1];
+            if (last?.face === f)
+                last.text += ch;
+            else
+                out.push({ face: f, text: ch });
+        }
+        return out;
+    };
+    return {
+        bounds: (text, scale) => {
+            let pen = 0;
+            const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+            for (const run of runs(text)) {
+                const b = run.face.bounds(run.text, scale);
+                box.x0 = Math.min(box.x0, pen + b.x0);
+                box.y0 = Math.min(box.y0, b.y0);
+                box.x1 = Math.max(box.x1, pen + b.x1);
+                box.y1 = Math.max(box.y1, b.y1);
+                pen += run.face.advance(run.text) * scale;
+            }
+            if (box.x0 === Infinity)
+                return { x0: 0, y0: 0, x1: 0, y1: 0 };
+            return { x0: Math.floor(box.x0), y0: Math.floor(box.y0), x1: Math.ceil(box.x1), y1: Math.ceil(box.y1) };
+        },
+        offsets: text => {
+            const out = [];
+            let pen = 0;
+            for (const run of runs(text)) {
+                out.push(...run.face.offsets(run.text).map(x => pen + x));
+                pen += run.face.advance(run.text);
+            }
+            return out;
+        },
+        advance: text => runs(text).reduce((sum, run) => sum + run.face.advance(run.text), 0),
+        digitBand: () => face.digitBand(),
+        outline: (ch, scale, stretch) => faceFor(ch) === face ? face.outline?.(ch, scale, stretch) ?? null : null,
+        draw: (cr, text, scale) => {
+            let pen = 0;
+            for (const run of runs(text)) {
+                cr.save();
+                cr.translate(pen, 0);
+                run.face.draw(cr, run.text, scale);
+                cr.restore();
+                pen += run.face.advance(run.text) * scale;
+            }
         },
     };
 }
@@ -1103,11 +1500,11 @@ function scaledTall(tall, k, pen) {
         : { ...tall, top: tall.top * k, bottom: tall.bottom * k, extra: tall.extra * k, pen: scaledPen };
 }
 
-// Draws `text` at `scale` times the size, stretched `stretch` times as wide
+// Draws `text` at `scale` times the size, stretched `stretch` times as wide (unless `keepShape`)
 // and, made evenly taller by `tall` (in px at that scale), into a temporary
 // PNG and reads its coverage back, with `margin` px of room around it. The
 // coverage is in whole blocks of SUPERSAMPLE.
-async function rasterize(face, text, scale, stretch, tall, margin, cancellable) {
+async function rasterize(face, text, scale, stretch, tall, margin, cancellable, keepShape = false) {
     const b = face.bounds(text, scale);
     const x0 = Math.floor(b.x0 * stretch) - margin;
     const y0 = Math.floor(tallY(tall, b.y0)) - margin;
@@ -1126,6 +1523,10 @@ async function rasterize(face, text, scale, stretch, tall, margin, cancellable) 
         cr.translate(0, tall.center);
         cr.scale(stretch, tall.scale);
         cr.translate(0, -tall.center);
+    }
+    else if (keepShape) {
+        // The ink is not widened, only moved to where the middle of the widened text would put it.
+        cr.translate((stretch - 1) * (b.x0 + b.x1) / 2, 0);
     }
     else {
         cr.scale(stretch, 1);
@@ -1168,7 +1569,7 @@ const MEASURE_HEIGHT = 240;
 
 /**
  * Distance fields of single glyphs of `face`, stretched `stretch` times as
- * wide and made `height` times as tall in `style`, built on first use.
+ * wide and made `height` times as tall, built on first use.
  * `range` is how far (px) from the outline the fields reach. The work is
  * done in steps between which the main loop runs (see pause()).
  */
@@ -1177,7 +1578,6 @@ export class GlyphFields {
     range;
     stretch;
     height;
-    style;
     _glyphs = new Map();
     // Cancels the reads still running when the fields are no longer wanted.
     cancellable = new Gio.Cancellable();
@@ -1190,12 +1590,11 @@ export class GlyphFields {
     // The pauses waiting for the main loop, and how to give each up.
     _pauses = new Map();
 
-    constructor(_face, range, stretch = 1, height = 1, style = 'even') {
+    constructor(_face, range, stretch = 1, height = 1) {
         this._face = _face;
         this.range = range;
         this.stretch = stretch;
         this.height = height;
-        this.style = style;
         this._band = _face.digitBand();
         this.digitHeight = Math.max(this._band[1] - this._band[0], 1);
         this.cancellable.connect(() => {
@@ -1226,10 +1625,9 @@ export class GlyphFields {
         });
     }
 
-    // How the glyphs are made taller, in px at the font's size. Evenly, each
-    // end of the digits loses half of what the stretch added to a flat stroke,
-    // so they are stretched that much more, about the middle of their top
-    // stroke: their outline then spans `height` times the digits' height.
+    // How the glyphs are made taller, in px at the font's size. The digits' rows are spaced out, mostly along
+    // their upright strokes. The colon is drawn `height` times as tall about the top of the digits, its strokes
+    // then pulled back to their own width, so its dots stay round.
     _tallness() {
         if (this._tall)
             return this._tall;
@@ -1238,11 +1636,9 @@ export class GlyphFields {
         this._tall = (async () => {
             const pen = await this._pen('0123456789');
             const h = this.digitHeight;
-            const [top, baseline] = this._band;
-            const flat = Math.min(pen[1], h / 3);
-            const even = { even: true, scale: (this.height * h - flat) / (h - flat), center: top + flat / 2, pen };
-            const digits = this.style === 'upright'
-                ? { even: false, top, bottom: baseline, extra: Math.round((this.height - 1) * h), pen } : even;
+            const [top] = this._band;
+            const even = { even: true, scale: this.height, center: top, pen };
+            const digits = { even: false, top, bottom: this._band[1], extra: Math.round((this.height - 1) * h), pen };
             return { digits, colon: even };
         })();
         // Measured again next time when it failed.
@@ -1260,6 +1656,19 @@ export class GlyphFields {
         return [across / scale, tall / scale];
     }
 
+    // `loops` with each glyph's own ink top pulled up to `bandTop`, about `baseline`. A flat-topped
+    // digit (a 1, a 3) starts below the band's top while a round one (a 0, a 6) starts at it, so drawn
+    // as they are the flat ones come out shorter and their tops sit lower than their neighbours'.
+    _liftTop(loops, alpha, width, height, bandTop, baseline) {
+        let inkTop = 0;
+        while (inkTop < height && !alpha.subarray(inkTop * width, (inkTop + 1) * width).some(v => v >= 128))
+            inkTop++;
+        if (inkTop <= bandTop)
+            return loops;
+        const scale = (baseline - bandTop) / (baseline - inkTop);
+        return loops.map(loop => loop.map((v, i) => i % 2 ? baseline - (baseline - v) * scale : v));
+    }
+
     _glyph(ch) {
         let glyph = this._glyphs.get(ch);
         if (!glyph) {
@@ -1275,11 +1684,14 @@ export class GlyphFields {
         const both = await this._tallness();
         const t = both && (ch === ':' ? both.colon : both.digits);
         const tall = t && scaledTall(t, SUPERSAMPLE, t.pen);
+        const outline = tall && ch !== ':' ? this._face.outline?.(ch, SUPERSAMPLE, this.stretch) : null;
+        if (tall && outline?.length)
+            return this._grownGlyph(outline, tall);
         // The colon's dots are not stretched and drawn back to a dot's thickness,
         // which leaves a traced outline with corners on them: each is drawn as the
         // font has it and moved to where the even stretch takes its middle.
         const dots = ch === ':' && !!tall?.even;
-        const big = await rasterize(this._face, ch, SUPERSAMPLE, this.stretch, tall?.even && !dots ? tall : null, this.range * SUPERSAMPLE, this.cancellable);
+        const big = await rasterize(this._face, ch, SUPERSAMPLE, this.stretch, tall?.even && !dots ? tall : null, this.range * SUPERSAMPLE, this.cancellable, ch === ':');
         const { width } = big;
         let { alpha, height, originY } = big;
         if (dots) {
@@ -1287,21 +1699,42 @@ export class GlyphFields {
             ({ alpha, height } = moved);
             originY += moved.above;
         }
-        else if (tall) {
+        else if (tall && !tall.even) {
+            const top = Math.min(Math.max(Math.round(tall.top + big.originY), 0), height - 1);
+            const baseline = tall.bottom + big.originY;
+            // The rows are spaced by the glyph's own outline, so its curves and
+            // joins scale as far as they can while its upright strokes take the
+            // rest; a map shared with the other digits would stretch this glyph's
+            // curve by another glyph's strokes.
+            const shares = rowShares(alpha, width, top, Math.min(Math.round(baseline), height - 1));
+            const lands = rowLandings(height, top, shares, tall.extra);
             await this.pause();
-            let loops = traceOutlines(alpha, width, height);
-            let stretch = () => tall.even ? tall.scale : 1;
-            if (!tall.even) {
-                const top = Math.min(Math.max(Math.round(tall.top + big.originY), 0), height - 1);
-                const bottom = Math.min(Math.max(Math.round(tall.bottom + big.originY), top + 1), height - 1);
-                await this.pause();
-                const lands = rowLandings(height, top, rowShares(alpha, width, top, bottom), tall.extra);
-                ({ loops, stretch } = spaceRows(loops, lands));
-                height += tall.extra;
-            }
+            const traced = this._liftTop(traceOutlines(alpha, width, height).map(fairOutline), alpha, width, height, top, baseline);
+            let { loops, stretch } = spaceRows(traced, lands);
+            height += tall.extra;
+            // The font rounds off the bottom of a narrow join; the rows there grow
+            // with the glyph while the sides move into the ink, so the flat would
+            // stretch into a wall. It is drawn out to the corner the sides make
+            // before the thinning, so the corner is moved like the sides.
             await this.pause();
-            loops = restroke(loops, tall.pen, stretch);
+            loops = loops.map(loop => mergeFlatTips(loop, tall.pen, (x, y) => stretch(y, 1, 1)));
             await this.pause();
+            loops = restroke(loops, tall.pen, stretch, TALL_TOLERANCE);
+            await this.pause();
+            loops = loops.map(fairOutline);
+            alpha = fillOutlines(loops, width, height);
+        }
+        else if (tall && tall.even) {
+            // Drawn evenly taller, the strokes came out as much thicker as they lie flat; pulled back to
+            // the pen's own width, they keep it whichever way they face.
+            await this.pause();
+            const bandTop = tallY(tall, this._band[0] * SUPERSAMPLE) + big.originY;
+            const baseline = tallY(tall, this._band[1] * SUPERSAMPLE) + big.originY;
+            let loops = this._liftTop(traceOutlines(alpha, width, height).map(fairOutline), alpha, width, height, bandTop, baseline);
+            await this.pause();
+            loops = restroke(loops, tall.pen, () => tall.scale, TALL_TOLERANCE);
+            await this.pause();
+            loops = loops.map(fairOutline);
             alpha = fillOutlines(loops, width, height);
         }
         await this.pause();
@@ -1309,6 +1742,75 @@ export class GlyphFields {
         await this.pause();
         const field = downsample({ data: signed, width, height }, SUPERSAMPLE);
         return { ...field, originX: big.originX / SUPERSAMPLE, originY: originY / SUPERSAMPLE };
+    }
+
+    // The field of a glyph made taller from its font's own outline (see tallOutline.ts), `tall` in px at
+    // SUPERSAMPLE times the size.
+    async _grownGlyph(outline, tall) {
+        const [top, baseline] = this._band.map(v => v * SUPERSAMPLE);
+        const pens = tall.pen;
+        const pen = pens[1];
+        const band = baseline - top;
+        const ys = outline.flat().map(p => p.y), xs = outline.flat().map(p => p.x);
+        let inkTop = Math.min(...ys), inkBottom = Math.max(...ys);
+        // A round digit reaches past the band where a flat one stops at it; made taller as they are, the
+        // round ones would stand out by the stretched difference. A glyph that spans the band (a digit, not
+        // a lower-case letter) is fitted to it.
+        const near = 0.15 * band;
+        const spans = Math.abs(inkTop - top) < near && Math.abs(inkBottom - baseline) < near;
+        if (spans) {
+            const scale = (band - pen) / (inkBottom - inkTop - pen);
+            const mid = (top + baseline) / 2, own = (inkTop + inkBottom) / 2;
+            for (const loop of outline) {
+                for (const p of loop)
+                    p.y = mid + (p.y - own) * scale;
+            }
+            inkTop = top;
+            inkBottom = baseline;
+        }
+        const margin = this.range * SUPERSAMPLE + Math.max(...pens);
+        const block = (v) => Math.floor(v / SUPERSAMPLE) * SUPERSAMPLE;
+        const x0 = block(Math.min(...xs) - margin), y0 = block(Math.min(inkTop, top) - margin);
+        const width = Math.ceil((Math.max(...xs) + margin - x0) / SUPERSAMPLE) * SUPERSAMPLE;
+        const height = Math.ceil((tallY(tall, Math.max(inkBottom, baseline)) + margin - y0) / SUPERSAMPLE) * SUPERSAMPLE;
+        const loops = outline.map(loop => loop.map(p => ({ ...p, x: p.x - x0, y: p.y - y0 })));
+        const alpha = fillOutlines(loops.map(loop => loop.flatMap(p => [p.x, p.y])), width, height);
+        await this.pause();
+        // The middles of the top and bottom strokes land where the taller band puts them.
+        const first = top - y0 + pen / 2, last = baseline - y0 - pen / 2;
+        let rows;
+        if (tall.even) {
+            const k = (tallY(tall, baseline) - top - pen) / (last - first);
+            rows = { at: y => first + (y - first) * k, slope: () => k, affine: true };
+        }
+        else {
+            const topRow = Math.round(top - y0);
+            const shares = rowShares(alpha, width, topRow, Math.min(Math.round(baseline - y0), height - 1));
+            const lands = rowLandings(height, topRow, shares, tall.extra);
+            const row = (y) => Math.min(Math.max(Math.floor(y), 0), height - 1);
+            rows = {
+                at: y => lands[row(y)] + (lands[row(y) + 1] - lands[row(y)]) * (y - row(y)),
+                slope: y => lands[row(y) + 1] - lands[row(y)],
+                affine: false,
+            };
+        }
+        const grown = growOutline(loops, alpha, width, height, pens, rows);
+        if (spans) {
+            // A top or bottom stroke thicker than the pen keeps its width and so ends short of the band; the
+            // whole glyph is fitted to it, which changes its strokes by far less than a pixel.
+            const ys = grown.flatMap(loop => loop.filter((_, i) => i % 2));
+            const y1 = Math.min(...ys), y2 = Math.max(...ys);
+            const to1 = top - y0, to2 = tallY(tall, baseline) - y0;
+            for (const loop of grown) {
+                for (let i = 1; i < loop.length; i += 2)
+                    loop[i] = to1 + (loop[i] - y1) * (to2 - to1) / (y2 - y1);
+            }
+        }
+        await this.pause();
+        const signed = signedDistances(fillOutlines(grown, width, height), width, height);
+        await this.pause();
+        const field = downsample({ data: signed, width, height }, SUPERSAMPLE);
+        return { ...field, originX: -x0 / SUPERSAMPLE, originY: -y0 / SUPERSAMPLE };
     }
 
     /**
@@ -1404,7 +1906,7 @@ const MAX_BAND = 22;
 const LENS_SOFTNESS = 0.35;
 
 export function fontKey(r) {
-    return `${r.font}|${r.size}|${r.stretch}|${r.height}|${r.style}`;
+    return `${r.font}|${r.size}|${r.stretch}|${r.height}`;
 }
 
 /** Makes digits, keeping the glyphs of the last font asked for. */
@@ -1419,7 +1921,7 @@ export class DigitsMaker {
         if (key !== this._key || !this._fields) {
             this._fields?.then(old => old.cancellable.cancel(), () => { });
             this._key = key;
-            this._fields = this._face(request).then(face => new GlyphFields(face, FIELD_RANGE, request.stretch, request.height, request.style));
+            this._fields = this._face(request).then(face => new GlyphFields(face, FIELD_RANGE, request.stretch, request.height));
             this._fields.catch(() => {
                 if (this._key === key)
                     this._fields = null;
@@ -1430,9 +1932,26 @@ export class DigitsMaker {
         const band = Math.min(Math.max(maxDepth(field), 2), MAX_BAND);
         const lens = await softenedInSteps(field, band * LENS_SOFTNESS, () => fields.pause());
         await fields.pause();
+        // Where the ink is, so the date's glass can be placed and sized by it.
+        let [inkTop, inkBottom, inkLeft, inkRight] = [0, field.height - 1, 0, field.width - 1];
+        if (request.ink) {
+            [inkTop, inkBottom, inkLeft, inkRight] = [field.height, -1, field.width, -1];
+            for (let y = 0; y < field.height; y++) {
+                for (let x = 0; x < field.width; x++) {
+                    if (field.data[y * field.width + x] >= 0)
+                        continue;
+                    inkTop = Math.min(inkTop, y);
+                    inkBottom = Math.max(inkBottom, y);
+                    inkLeft = Math.min(inkLeft, x);
+                    inkRight = Math.max(inkRight, x);
+                }
+            }
+            if (inkBottom < 0)
+                [inkTop, inkBottom, inkLeft, inkRight] = [0, field.height - 1, 0, field.width - 1];
+        }
         return {
             bytes: encodeFields(field, lens, FIELD_RANGE), width: field.width, height: field.height, band,
-            digitHeight: fields.digitHeight
+            digitHeight: fields.digitHeight, inkTop, inkBottom, inkLeft, inkRight
         };
     }
 
@@ -1461,7 +1980,8 @@ export class DigitsMaker {
                 }
             });
         });
-        return fileFace(new TrueTypeFont(bytes), request.size);
+        const font = new TrueTypeFont(bytes);
+        return mixedFace(font, fileFace(font, request.size), pangoFace(request.font, request.size));
     }
 
     destroy() {

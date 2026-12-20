@@ -101,7 +101,12 @@ const CLUTTER_CURSORS: Record<CursorShape, string> = {
   ne: 'NE_RESIZE', nw: 'NW_RESIZE', se: 'SE_RESIZE', sw: 'SW_RESIZE', move: 'MOVE',
 };
 
-const META_CURSORS: Record<CursorShape, string> = {
+// Meta.Cursor took the CSS cursor names in GNOME 48. A name the enum lacks is undefined, which mutter reads as
+// META_CURSOR_INVALID and aborts on.
+const META_CURSORS: Record<CursorShape, string> = SHELL_MAJOR >= 48 ? {
+  n: 'N_RESIZE', s: 'S_RESIZE', e: 'E_RESIZE', w: 'W_RESIZE',
+  ne: 'NE_RESIZE', nw: 'NW_RESIZE', se: 'SE_RESIZE', sw: 'SW_RESIZE', move: 'MOVE',
+} : {
   n: 'NORTH_RESIZE', s: 'SOUTH_RESIZE', e: 'EAST_RESIZE', w: 'WEST_RESIZE',
   ne: 'NE_RESIZE', nw: 'NW_RESIZE', se: 'SE_RESIZE', sw: 'SW_RESIZE', move: 'MOVE_OR_RESIZE_WINDOW',
 };

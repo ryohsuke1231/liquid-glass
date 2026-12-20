@@ -58,6 +58,23 @@ export interface TopBarPanel extends St.Widget {
   _centerBin?: St.BoxLayout;
 }
 
+// Our declarations are added to and taken out of an actor's current inline style, leaving the rest as other code
+// wrote it: Blur my Shell keeps its corners in the panel's style, finds them by their exact text, and writes the
+// style again on each change until it does.
+export function withoutPart(style: string | null, part: string | undefined): string {
+  if (!style) return '';
+  const core = part?.replace(/;\s*$/, '');
+  const at = core ? style.indexOf(core) : -1;
+  if (at < 0) return style;
+  const rest = style.slice(0, at) + style.slice(at + core!.length).replace(/^;/, '');
+  return rest.replace(/;\s*;/g, ';').replace(/^[\s;]+/, '').replace(/\s+$/, '');
+}
+
+export function withPart(style: string, part: string): string {
+  if (!style) return part;
+  return /;\s*$/.test(style) ? `${style} ${part}` : `${style}; ${part}`;
+}
+
 /** Glass behind the top bar: one pill, separate islands for its three button groups, or one pill the bar shrinks to. */
 export class TopBarManager implements GrowthBar {
   readonly growDirection = 1 as const;
@@ -70,9 +87,11 @@ export class TopBarManager implements GrowthBar {
   private _lastIslandRects: number[][] = [];
   private _islandGeometryHoldFrames = 0;
   private _text: AdaptiveTextColor;
-  // Original styles for the panel and its boxes.
-  private _savedStyles: [St.Widget, string | null][] = [];
-  private _childrenStyles: [St.Widget, string | null][] = [];
+  // The panel and its boxes, and the buttons in them, which carry inline styles of ours.
+  private _barActors: St.Widget[] = [];
+  private _childActors: St.Widget[] = [];
+  // The declarations we last added to each actor's inline style.
+  private _ownStyles = new Map<St.Widget, string>();
   private _panelStyleId = 0;
   private _margin: Insets = { top: 0, bottom: 0, left: 0, right: 0 };
   private _padding: Insets = { top: 0, bottom: 0, left: 0, right: 0 };
@@ -180,8 +199,8 @@ export class TopBarManager implements GrowthBar {
     this._lastIslandRects = [];
     this._islandGeometryHoldFrames = 0;
     const styled = new Set<St.Widget>([panel, panel._leftBox, panel._centerBox, ...this._sections()]);
-    this._savedStyles = [...styled].map(actor => [actor, actor.get_style()]);
-    this._childrenStyles = [];
+    this._barActors = [...styled];
+    this._childActors = [];
     if (this._style === 'center') {
       // panelBox keeps the monitor's width, so the bar stays above maximized windows.
       this._savedXAlign = panel.x_align;
@@ -234,10 +253,10 @@ export class TopBarManager implements GrowthBar {
     const target = this._containerTargets.find(([container]) => container === child)?.[1];
     const released = (actor: Clutter.Actor) => actor === child || actor === target;
     // A button removed because it was destroyed has nothing left to restore.
-    for (const [actor, style] of this._childrenStyles) {
-      if (released(actor) && isActorValid(actor)) actor.set_style(style);
+    for (const actor of this._childActors) {
+      if (released(actor) && isActorValid(actor)) this._clearOwnStyle(actor);
     }
-    this._childrenStyles = this._childrenStyles.filter(([actor]) => !released(actor));
+    this._childActors = this._childActors.filter(actor => !released(actor));
     if (isActorValid(child)) this._text.release(child);
     if (!target) return;
     for (const [actor, id] of this._containerSignalIds) {
@@ -450,27 +469,25 @@ export class TopBarManager implements GrowthBar {
       const padding = this._padding = this._insets('padding');
       const top = margin.top + padding.top;
       const bottom = margin.bottom + padding.bottom;
-      const own = (style: string | null) => style?.trim().replace(/;$/, '') || '';
-      const withOwn = (style: string | null, extra: string) => (own(style) ? `${own(style)}; ${extra}` : extra);
 
-      this._childrenStyles = this._childrenStyles.filter(([actor]) => isActorValid(actor));
+      this._childActors = this._childActors.filter(actor => isActorValid(actor));
       // Measure the theme's height with all of our styles removed.
-      for (const [actor, original] of [...this._savedStyles, ...this._childrenStyles]) actor.set_style(own(original));
+      for (const actor of [...this._barActors, ...this._childActors]) this._clearOwnStyle(actor);
       const themeHeight = panel.get_theme_node().get_height();
       const baseHeight = themeHeight > 0 ? themeHeight : panel.get_preferred_height(-1)[1];
       const totalHeight = baseHeight + top + bottom;
 
-      for (const [actor, original] of this._savedStyles) {
+      for (const actor of this._barActors) {
         if (actor === panel) {
           // Inline styles win over the stylesheet's transparent background, and Multi Monitors Bar
           // colors its bars with one.
-          actor.set_style(withOwn(original, `height: ${totalHeight}px; min-height: ${totalHeight}px; padding-top: 0px; ` +
-            'padding-bottom: 0px; background-color: transparent !important;'));
+          this._setOwnStyle(actor, `height: ${totalHeight}px; min-height: ${totalHeight}px; padding-top: 0px; ` +
+            'padding-bottom: 0px; background-color: transparent !important;');
           continue;
         }
         const leftInset = actor === panel._leftBox ? margin.left + padding.left : 0;
         const rightInset = actor === panel._rightBox ? margin.right + padding.right : 0;
-        actor.set_style(withOwn(original, `height: ${totalHeight}px; padding: 0px ${rightInset}px 0px ${leftInset}px;`));
+        this._setOwnStyle(actor, `height: ${totalHeight}px; padding: 0px ${rightInset}px 0px ${leftInset}px;`);
 
         // Multi Monitors Bar's _centerBox only holds the row its buttons are in.
         if (!sections.includes(actor)) continue;
@@ -501,13 +518,21 @@ export class TopBarManager implements GrowthBar {
   }
 
   private _setChildStyle(actor: St.Widget, extra: string): void {
-    let entry = this._childrenStyles.find(([a]) => a === actor);
-    if (!entry) {
-      entry = [actor, actor.get_style()];
-      this._childrenStyles.push(entry);
-    }
-    const own = entry[1]?.trim().replace(/;$/, '');
-    actor.set_style(own ? `${own}; ${extra}` : extra);
+    if (!this._childActors.includes(actor)) this._childActors.push(actor);
+    this._setOwnStyle(actor, extra);
+  }
+
+  private _setOwnStyle(actor: St.Widget, part: string): void {
+    const base = withoutPart(actor.get_style(), this._ownStyles.get(actor));
+    this._ownStyles.set(actor, part);
+    actor.set_style(withPart(base, part));
+  }
+
+  private _clearOwnStyle(actor: St.Widget): void {
+    const part = this._ownStyles.get(actor);
+    if (part === undefined) return;
+    this._ownStyles.delete(actor);
+    actor.set_style(withoutPart(actor.get_style(), part) || null);
   }
 
   private _syncText(): void {
@@ -750,12 +775,11 @@ export class TopBarManager implements GrowthBar {
       if (this._owner === 'top-bar')
         (Main.panel.statusArea.quickSettings.menu as unknown as ArrowAlignedMenu)._arrowAlignment = this._savedQuickSettingsAlignment;
     }
-    for (const [actor, style] of this._savedStyles)
-      if (isActorValid(actor)) actor.set_style(style);
-    for (const [actor, style] of this._childrenStyles)
-      if (isActorValid(actor)) actor.set_style(style);
-    this._savedStyles = [];
-    this._childrenStyles = [];
+    for (const actor of [...this._barActors, ...this._childActors])
+      if (isActorValid(actor)) this._clearOwnStyle(actor);
+    this._barActors = [];
+    this._childActors = [];
+    this._ownStyles.clear();
     this._lastIslandRects = [];
     this._islandGeometryHoldFrames = 0;
     this._style = 'off';

@@ -243,12 +243,144 @@ test('the parts above and below the join in the middle of a 3 grow alike', () =>
   const rows = coveredRows(tall, w, h + extra, 30);
   const runs = [];
   rows.forEach((y, i) => (i === 0 || rows[i - 1] !== y - 1 ? runs.push([y]) : runs[runs.length - 1].push(y)));
+  // The join between the bowls can pinch to a row or two of thin coverage;
+  // take the parts either side of it as one.
+  for (let i = runs.length - 2; i >= 0; i--)
+    if (runs[i + 1][0] - runs[i][runs[i].length - 1] <= 3) runs[i] = runs[i].concat(runs[i + 1]), runs.splice(i + 1, 1);
   // Column 30 crosses the upper bowl's top, the join (the upper bowl's
   // bottom on the lower one's top) and the lower bowl's bottom.
   assert.equal(runs.length, 3);
   const join = (runs[1][0] + runs[1][runs[1].length - 1] + 1) / 2;
   const upper = (join - runs[0][0]) / (48 - 12), lower = (runs[2][runs[2].length - 1] + 1 - join) / (94 - 48);
   assert.ok(Math.abs(upper / lower - 1) < 0.12, `upper x${upper.toFixed(2)}, lower x${lower.toFixed(2)}`);
+});
+
+// A closed loop through `points` (x, y pairs), wound so the ink is on its
+// left as restroke() expects.
+function woundLoop(points) {
+  let area = 0;
+  for (let i = 0; i < points.length; i++) {
+    const [x0, y0] = points[i], [x1, y1] = points[(i + 1) % points.length];
+    area += x0 * y1 - x1 * y0;
+  }
+  const loop = points.flat();
+  // In screen coordinates (y down) the ink-on-the-left winding has negative area.
+  if (area > 0) {
+    const out = [];
+    for (let i = points.length - 1; i >= 0; i--) out.push(...points[i]);
+    return out;
+  }
+  return loop;
+}
+
+// How far (px) the points of a loop stray from the line between `from` and
+// `to` (their indices), and how many points lie on it.
+function strayFromLine(loop, from, to) {
+  const n = loop.length / 2;
+  const [ax, ay, bx, by] = [loop[2 * from], loop[2 * from + 1], loop[2 * to], loop[2 * to + 1]];
+  const len = Math.hypot(bx - ax, by - ay) || 1;
+  let worst = 0;
+  const count = (to - from + n) % n;
+  for (let k = 1; k < count; k++) {
+    const i = (from + k) % n;
+    worst = Math.max(worst, Math.abs((bx - ax) * (ay - loop[2 * i + 1]) - (ax - loop[2 * i]) * (by - ay)) / len);
+  }
+  return worst;
+}
+
+// A loop with a point every pixel along its pieces, as a traced outline has.
+function tips(loop) {
+  const n = loop.length / 2;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const [ax, ay, bx, by] = [loop[2 * i], loop[2 * i + 1], loop[2 * ((i + 1) % n)], loop[2 * ((i + 1) % n) + 1]];
+    const len = Math.hypot(bx - ax, by - ay);
+    const steps = Math.max(1, Math.round(len));
+    for (let k = 0; k < steps; k++) {
+      const t = k / steps;
+      out.push(ax + (bx - ax) * t, ay + (by - ay) * t);
+    }
+  }
+  return out;
+}
+
+test('rows that grow by different amounts keep a straight piece straight, and do not flatten a curve', () => {
+  // A 60 px tall parallelogram: its slanted sides must stay straight when the
+  // rows are spread unevenly (twice as much in the middle as at the ends).
+  const [w, h] = [120, 100];
+  const slant = woundLoop([[20, 0], [80, 0], [100, 100], [40, 100]]);
+  const lands = new Float64Array(h + 1);
+  for (let y = 0; y <= h; y++) {
+    const before = y / h, t = before * before * (3 - 2 * before);
+    lands[y] = y + 80 * t;
+  }
+  const { loops } = glyphs.spaceRows([slant], lands);
+  const mapped = loops[0];
+  const n = mapped.length / 2;
+  // The slanted sides are the runs between the corners; find the longest
+  // straight run and check it is exactly straight.
+  let worst = 0;
+  for (let s = 0; s < n; s++) {
+    for (let e = s + 4; e < n; e++) {
+      const dev = strayFromLine(mapped, s, e);
+      const span = Math.hypot(mapped[2 * e] - mapped[2 * s], mapped[2 * e + 1] - mapped[2 * s + 1]);
+      if (dev > 1e-6 && span > 40) worst = Math.max(worst, dev);
+    }
+  }
+  assert.ok(worst < 0.01, `a slanted side strayed ${worst.toFixed(3)} px`);
+
+  // A circle cut in half: its top half must still bulge, not become a chord.
+  const circle = [];
+  for (let i = 0; i < 120; i++) {
+    const a = 2 * Math.PI * i / 120;
+    circle.push([40 + 30 * Math.cos(a), 50 + 30 * Math.sin(a)]);
+  }
+  const curved = glyphs.spaceRows([woundLoop(circle)], lands).loops[0];
+  let top = 0;
+  for (let i = 1; i < curved.length / 2; i++) if (curved[2 * i + 1] < curved[2 * top + 1]) top = i;
+  const left = Math.max(0, top - 55), right = (top + 55) % (curved.length / 2);
+  assert.ok(strayFromLine(curved, left, right) > 4, 'the top of the circle was flattened');
+});
+
+test('thinning rounds off a wedge tip whose flat is shorter than the stroke, and keeps a stroke end square', () => {
+  // A slab with a narrow notch cut into its right side, ending in a 4 px flat
+  // at its tip, like the waist of an 8 or the inner corner of a 3.
+  const slab = tips(woundLoop([[0, 0], [300, 0], [300, 80], [150, 97], [150, 101], [300, 118], [300, 200], [0, 200]]));
+  // The rows are spread twice as far apart in the middle as at the ends.
+  const h = 220;
+  const lands = new Float64Array(h + 1);
+  for (let y = 0; y <= h; y++) {
+    const t = Math.min(y / 100, 1), e = Math.min(Math.max((y - 100) / 120, 0), 1);
+    lands[y] = y + 60 * t * t * (3 - 2 * t) + 60 * e * e * (3 - 2 * e);
+  }
+  const grown = lands[h] - h;
+  for (let y = 0; y <= h; y++) lands[y] = y + (lands[y] - y) * h / grown;
+  const { loops, stretch } = glyphs.spaceRows([slab], lands);
+  const out = glyphs.restroke(loops, [10, 10], stretch)[0];
+  assert.ok(out && out.length >= 6, 'the outline was lost');
+  const n = out.length / 2;
+  // The notch's tip is the furthest-left point of the right part of the
+  // outline; no wall of several px may remain there.
+  let tipX = Infinity;
+  for (let i = 0; i < n; i++) if (out[2 * i] > 100) tipX = Math.min(tipX, out[2 * i]);
+  let tipY = 0, span = 0;
+  for (let i = 0; i < n; i++) if (Math.abs(out[2 * i] - tipX) < 0.05) tipY = out[2 * i + 1];
+  for (let i = 0; i < n; i++)
+    if (Math.abs(out[2 * i] - tipX) < 0.05) span = Math.max(span, Math.abs(out[2 * i + 1] - tipY));
+  assert.ok(tipX < 160, `the notch tip is at x ${tipX.toFixed(1)}`);
+  assert.ok(span < 1.5, `a ${span.toFixed(1)} px wall is left at the notch tip`);
+
+  // A bar drawn three times as tall (100 x 30) is thinned back to the pen's
+  // 10 px, its ends staying square rather than pointed.
+  const bar = woundLoop([[0, 0], [100, 0], [100, 30], [0, 30]]);
+  const kept = glyphs.restroke([bar], [10, 10], () => 3)[0];
+  let [x0, x1, y0, y1] = [1e9, -1e9, 1e9, -1e9];
+  for (let i = 0; i < kept.length; i += 2) {
+    x0 = Math.min(x0, kept[i]); x1 = Math.max(x1, kept[i]);
+    y0 = Math.min(y0, kept[i + 1]); y1 = Math.max(y1, kept[i + 1]);
+  }
+  assert.ok(Math.abs((x1 - x0) - 100) < 0.8, `bar is ${(x1 - x0).toFixed(2)} px long`);
+  assert.ok(Math.abs((y1 - y0) - 10) < 0.8, `bar is ${(y1 - y0).toFixed(2)} px tall`);
 });
 
 test('made taller, a colon moves its dots apart and keeps each one as it is drawn', () => {

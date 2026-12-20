@@ -11,12 +11,14 @@ import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import { BackdropGlass } from './rendering/backdropGlass.js';
 import { ContentLens } from './rendering/pipelines.js';
-import { StageContrastSampler, AdaptiveContrastConfig, sanitizeColorPreference } from './contrastSampler.js';
+import {
+  StageContrastSampler, AdaptiveContrastConfig, sanitizeColorPreference, translucentBackgrounds, type BackgroundLayers
+} from './contrastSampler.js';
 import Gio from 'gi://Gio';
 import {
   LayoutOpaqueActor, ensureGlassAllocated, isActorValid, resolveMonitorGeometry, getAllocatedSize,
   getTransformedRect, placeScreenGlass, resolveGlassOrigin, applyGlassScale, GLASS_SHADOW_MAX_RADIUS,
-  setPositionIfChanged, setScaleIfChanged
+  setPositionIfChanged, setScaleIfChanged, buttonCapsuleRect
 } from './actors.js';
 
 import { MENU_NO_ANIMATION } from './shellVersion.js';
@@ -210,7 +212,8 @@ export class QuickSettingsManager {
   private _adaptiveTimerId: number;
   private _adaptiveInFlight: boolean;
   private _styledActors: Map<Clutter.Actor, string>;
-  private _backdropColors = new Map<Clutter.Actor, string | null>();
+  // What each text sits on inside the menu: an opaque background's color, or translucent ones the glass shows through.
+  private _backdrops = new Map<Clutter.Actor, { color: string | null, layers: BackgroundLayers | null }>();
   private _backdropSignals = new Map<Clutter.Actor, number[]>();
   private _sampleColors = new Map<Clutter.Actor, string>();
   private _dirtyBackdropRoots = new Set<Clutter.Actor>();
@@ -1258,20 +1261,33 @@ export class QuickSettingsManager {
 
   // Text sitting on an opaque backdrop of its own (a row's highlight, an
   // expanded section) takes its color from that backdrop instead of the
-  // sample; see _watchBackdrop().
+  // sample, and text on a translucent one (a theme's pale toggle) from that
+  // backdrop over the glass; see _watchBackdrop().
   _applyAdaptiveColorMap(colorMap: Map<Clutter.Actor, string>, skipAnimations = false) {
     if (!colorMap || colorMap.size === 0) return;
     this._sampleColors = colorMap;
     // One timestamp for the whole map, so the toggles flip together.
     const batchStart = GLib.get_monotonic_time();
     for (const [actor, color] of colorMap.entries()) {
-      if (!this._backdropColors.has(actor)) {
+      let backdrop = this._backdrops.get(actor);
+      if (!backdrop) {
         this._watchBackdrop(actor);
-        this._backdropColors.set(actor, this._contrastSampler._backdropColorFor(actor, this._adaptiveConfig, this.menu.actor));
+        backdrop = this._backdropOf(actor);
+        this._backdrops.set(actor, backdrop);
       }
-      const backdrop = this._backdropColors.get(actor);
-      this._setActorColor(actor as CustomBannerActor, backdrop ?? color, backdrop !== null || skipAnimations, batchStart);
+      this._setActorColor(actor as CustomBannerActor, this._ownColor(backdrop) ?? color,
+        backdrop.color !== null || skipAnimations, batchStart);
     }
+  }
+
+  // Reads theme nodes, so only when the text is first colored or restyled.
+  private _backdropOf(actor: Clutter.Actor): { color: string | null, layers: BackgroundLayers | null } {
+    const color = this._contrastSampler._backdropColorFor(actor, this._adaptiveConfig, this.menu.actor);
+    return { color, layers: color ? null : translucentBackgrounds(actor, this.menu.actor) };
+  }
+
+  private _ownColor(backdrop: { color: string | null, layers: BackgroundLayers | null }): string | null {
+    return backdrop.color ?? (backdrop.layers ? this._contrastSampler.colorThrough(backdrop.layers, this._adaptiveConfig) : null);
   }
 
   // Watches the text's ancestors, whose restyles can change its backdrop.
@@ -1289,7 +1305,7 @@ export class QuickSettingsManager {
           }),
           holder.connect('destroy', () => {
             this._backdropSignals.delete(holder);
-            this._backdropColors.delete(holder);
+            this._backdrops.delete(holder);
             this._sampleColors.delete(holder);
             this._dirtyBackdropRoots.delete(holder);
           }),
@@ -1311,9 +1327,9 @@ export class QuickSettingsManager {
       for (const [actor, fallback] of this._sampleColors) {
         for (let node: Clutter.Actor | null = actor; node; node = node.get_parent()) {
           if (dirty.has(node)) {
-            const color = this._contrastSampler._backdropColorFor(actor, this._adaptiveConfig, this.menu.actor);
-            this._backdropColors.set(actor, color);
-            this._setActorColor(actor as CustomBannerActor, color ?? fallback, true);
+            const backdrop = this._backdropOf(actor);
+            this._backdrops.set(actor, backdrop);
+            this._setActorColor(actor as CustomBannerActor, this._ownColor(backdrop) ?? fallback, true);
             break;
           }
           if (node === this.menu.actor) break;
@@ -1332,7 +1348,7 @@ export class QuickSettingsManager {
         actor.disconnect(id);
     }
     this._backdropSignals.clear();
-    this._backdropColors.clear();
+    this._backdrops.clear();
     this._sampleColors.clear();
     this._dirtyBackdropRoots.clear();
   }
@@ -1748,16 +1764,7 @@ export class QuickSettingsManager {
     const source = opener && isActorValid(opener) && opener.mapped
       ? opener : this.menu?.sourceActor ?? Main.panel.statusArea.quickSettings;
     if (!source || !isActorValid(source) || !source.mapped) return null;
-    const actor: St.Widget = source as St.Widget;
-    const [x, y] = actor.get_transformed_position();
-    const [w, h] = actor.get_transformed_size();
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !(w >= 1) || !(h >= 1)) return null;
-    const node = actor.get_theme_node();
-    const [sx, sy] = actor.get_transformed_size().map((v, i) => v / Math.max(i ? actor.height : actor.width, 1));
-    const left = node.get_border_width(St.Side.LEFT) * sx, right = node.get_border_width(St.Side.RIGHT) * sx;
-    const top = node.get_border_width(St.Side.TOP) * sy, bottom = node.get_border_width(St.Side.BOTTOM) * sy;
-    if (w - left - right < 1 || h - top - bottom < 1) return [x, y, w, h];
-    return [x + left, y + top, w - left - right, h - top - bottom];
+    return buttonCapsuleRect(source);
   }
 
   // Where the menu's items are at rest: their stage rect without the

@@ -34,7 +34,10 @@ await serveRequests(async request => {
   if (fontKey(request) !== newest) throw new Error('a newer font was asked for');
   const digits = await maker.make(request);
   const path = await save(digits.bytes);
-  return { path, width: digits.width, height: digits.height, band: digits.band, digitHeight: digits.digitHeight };
+  return {
+    path, width: digits.width, height: digits.height, band: digits.band, digitHeight: digits.digitHeight,
+    inkTop: digits.inkTop, inkBottom: digits.inkBottom, inkLeft: digits.inkLeft, inkRight: digits.inkRight,
+  };
 }, request => {
   newest = fontKey(request);
   maker.keepOnly(request);

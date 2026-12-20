@@ -133,24 +133,36 @@ test('a menu opens animated with {animate} from GNOME 51 on and PopupAnimation.F
   assert.deepEqual(shellVersion('51.0').MENU_ANIMATION, { animate: true });
 });
 
+// Meta.Cursor as each version has it: the X cursor names until GNOME 47, the CSS ones from 48 on.
+const META_CURSOR_46 = {
+  NORTH_RESIZE: 'meta-n', SOUTH_RESIZE: 'meta-s', EAST_RESIZE: 'meta-e', WEST_RESIZE: 'meta-w', NE_RESIZE: 'meta-ne',
+  NW_RESIZE: 'meta-nw', SE_RESIZE: 'meta-se', SW_RESIZE: 'meta-sw', MOVE_OR_RESIZE_WINDOW: 'meta-move', DEFAULT: 'meta-default',
+};
+const META_CURSOR_48 = {
+  N_RESIZE: 'meta-n', S_RESIZE: 'meta-s', E_RESIZE: 'meta-e', W_RESIZE: 'meta-w', NE_RESIZE: 'meta-ne',
+  NW_RESIZE: 'meta-nw', SE_RESIZE: 'meta-se', SW_RESIZE: 'meta-sw', MOVE: 'meta-move', DEFAULT: 'meta-default',
+};
+
 test('a hover cursor is the actor\'s own from GNOME 50 on and the display\'s before', () => {
   const Clutter = { CursorType: { E_RESIZE: 'clutter-e', MOVE: 'clutter-move' }, EVENT_PROPAGATE: false };
-  const Meta = { Cursor: { EAST_RESIZE: 'meta-e', MOVE_OR_RESIZE_WINDOW: 'meta-move', DEFAULT: 'meta-default' } };
+  const Meta = { Cursor: META_CURSOR_48 };
   for (const version of ['50.1', '51.0']) {
     const actor = { set_cursor_type(type) { this.type = type; }, connect: () => assert.fail('no signals needed') };
     shellVersion(version, { Clutter, Meta }).setHoverCursor(actor, 'e');
     assert.equal(actor.type, 'clutter-e', version);
   }
-  for (const version of ['46.0', '49.4']) {
+  for (const [version, cursors] of [['46.0', META_CURSOR_46], ['47.10', META_CURSOR_46], ['48.7', META_CURSOR_48], ['49.4', META_CURSOR_48]]) {
+    const v = shellVersion(version, { Clutter, Meta: { Cursor: cursors }, global: { display: { set_cursor: c => set.push(c) } } });
     const set = [];
-    const handlers = {};
-    const actor = { connect: (signal, fn) => { handlers[signal] = fn; } };
-    const v = shellVersion(version, { Clutter, Meta, global: { display: { set_cursor: c => set.push(c) } } });
-    v.setHoverCursor(actor, 'move');
-    handlers['enter-event']();
-    handlers['leave-event']();
+    for (const shape of ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw', 'move']) {
+      const handlers = {};
+      v.setHoverCursor({ connect: (signal, fn) => { handlers[signal] = fn; } }, shape);
+      handlers['enter-event']();
+      handlers['leave-event']();
+    }
     v.resetHoverCursor();
-    assert.deepEqual(set, ['meta-move', 'meta-default', 'meta-default'], version);
+    assert.deepEqual(set, [...['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw', 'move'].flatMap(c => [`meta-${c}`, 'meta-default']),
+      'meta-default'], version);
   }
 });
 

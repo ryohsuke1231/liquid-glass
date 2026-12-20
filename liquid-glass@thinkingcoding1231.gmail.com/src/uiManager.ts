@@ -14,7 +14,7 @@ import { ContentLens } from './rendering/pipelines.js';
 import { StageContrastSampler, AdaptiveContrastConfig, sanitizeColorPreference } from './contrastSampler.js';
 import {
   UnpickableWidget, ensureGlassAllocated, resolveMonitorGeometry, getAllocatedSize, isActorValid,
-  placeScreenGlass, resolveGlassOrigin, applyGlassScale, GLASS_SHADOW_MAX_RADIUS
+  placeScreenGlass, resolveGlassOrigin, applyGlassScale, GLASS_SHADOW_MAX_RADIUS, buttonCapsuleRect
 } from './actors.js';
 
 import { MENU_NO_ANIMATION, accentColors } from './shellVersion.js';
@@ -1450,31 +1450,24 @@ export class UIManager {
     }
   }
 
-  // The button the menu belongs to, as the glass it grows out of: the capsule
-  // the theme highlights it with, [x, y, w, h] in stage coordinates, or null
-  // when it is not on screen. Panel buttons draw it inside a transparent
-  // border, and the clock on its label rather than on the whole button.
+  // The button the menu belongs to, as the glass it grows out of, or null when it is not on screen. The clock is
+  // highlighted on its label rather than on the whole button.
   private _buttonRect(): number[] | null {
     const opener = this._openedFrom;
     const source = opener && isActorValid(opener) && opener.mapped ? opener : this.menu?.sourceActor;
     if (!source || !isActorValid(source) || !source.mapped) return null;
     const label = (source as any)._clockDisplay;
-    const actor: St.Widget = label instanceof St.Widget && label.mapped ? label : source;
+    const actor: Clutter.Actor = label instanceof St.Widget && label.mapped ? label : source;
     const [x, y] = actor.get_transformed_position();
     const [w, h] = actor.get_transformed_size();
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-    // A menu opened at a point (the dummy cursor) grows out of a drop there.
-    if (w < 1 && h < 1) {
+    // A menu opened at a point grows out of a drop there: the shell's dummy cursor has no size, and Clipboard
+    // Indicator opens its menu at the pointer from a 1x1 actor.
+    if (w <= 1 && h <= 1) {
       const size = POINT_DROP_SIZE * St.ThemeContext.get_for_stage(global.stage).scale_factor;
       return [x - size / 2, y - size / 2, size, size];
     }
-    if (!(w >= 1) || !(h >= 1)) return null;
-    const node = actor.get_theme_node();
-    const [sx, sy] = actor.get_transformed_size().map((v, i) => v / Math.max(i ? actor.height : actor.width, 1));
-    const left = node.get_border_width(St.Side.LEFT) * sx, right = node.get_border_width(St.Side.RIGHT) * sx;
-    const top = node.get_border_width(St.Side.TOP) * sy, bottom = node.get_border_width(St.Side.BOTTOM) * sy;
-    if (w - left - right < 1 || h - top - bottom < 1) return [x, y, w, h];
-    return [x + left, y + top, w - left - right, h - top - bottom];
+    return buttonCapsuleRect(actor);
   }
 
   // Where the menu's items are at rest: their stage rect without the

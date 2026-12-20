@@ -34,7 +34,15 @@
 //              widgetflicker, every on-screen frame of the weather card while menus, a banner, the OSD and the
 //              launcher come and go (LG_DRV_PRELUDE=windowfirst,window,reenable for what the session went
 //              through first, LG_DRV_OFFSTAGE=all|away|record for off-screen stage paints meanwhile,
-//              LG_DRV_WIDGET_POSITION, LG_DRV_ROUNDS);
+//              LG_DRV_WIDGET_POSITION, LG_DRV_ROUNDS); qspale, the quick settings text on a theme's pale
+//              translucent toggles (see _qsPale()); places, the Places Status Indicator's menu (see _places());
+//              settle, the stage idle once a menu has opened; wsmove, a
+//              window moved to another workspace by keyboard and in the overview; bmsparts, Blur my Shell's blur
+//              turned on part by part (LG_DRV_BMS_PARTS, LG_DRV_BMS_TOPBAR for the top bar glass first;
+//              LG_DRV_TRACE_STYLE logs the top bar's inline styles here and in bms); dockdrag, the first favorite dragged past the second
+//              with the glass on, with each part that draws on the dock's icons, and off (LG_FAVORITES with three
+//              apps); resume, the screens blanked and the monitors configured
+//              again five times, as on resume, with the paint time and the glasses compared;
 //              $LG_DRV_SETTINGS_DUMP (a dconf dump), $LG_DRV_ICON_THEME and $LG_DRV_SHELL_THEME (a
 //              gnome-shell.css) set up the session first
 //   dhruva     the dock scenario on a Dhruva dock, then its icons magnified under the
@@ -722,7 +730,25 @@ export default class LgDriver extends Extension {
       () => Main.messageTray.getSources().forEach(source => source.destroy()));
   }
 
+  // With $LG_DRV_TRACE_STYLE, logs the inline styles set on the top bar, with their callers.
+  _traceTopBarStyle() {
+    if (!GLib.getenv('LG_DRV_TRACE_STYLE'))
+      return;
+    const orig = St.Widget.prototype.set_style;
+    let calls = 0;
+    St.Widget.prototype.set_style = function (style) {
+      if (this !== Main.panel)
+        return orig.call(this, style);
+      calls++;
+      if (calls < 40 || calls % 500 === 0)
+        log(`set_style #${calls} len=${style?.length} = ${JSON.stringify(style?.slice(0, 160))}\n` +
+          new Error().stack.split('\n').slice(1, 6).map(l => l.replace(/@.*\//, '@')).join(' < '));
+      return orig.call(this, style);
+    };
+  }
+
   async _bmsScenario() {
+    this._traceTopBarStyle();
     const bms = Extension.lookupByUUID('blur-my-shell@aunetx');
     if (!bms) {
       log('bms: Blur my Shell is not installed');
@@ -3450,7 +3476,9 @@ export default class LgDriver extends Extension {
     const inBar = () => boxes.reduce((n, box) => n + box.get_n_children(), 0);
     const inDock = () => findActors(Main.layoutManager.uiGroup, a => a.has_style_class_name?.('liquid-glass-dock-bar'))
       .reduce((n, box) => n + box.get_n_children(), 0);
-    const state = () => `bar=${inBar()} dock=${inDock()} panelBox=${Main.layoutManager.panelBox.visible}`;
+    // The top of the primary monitor's work area: maximized windows reach the screen's edge while the bar is held.
+    const workTop = () => Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex).y - m.y;
+    const state = () => `bar=${inBar()} dock=${inDock()} panelBox=${Main.layoutManager.panelBox.visible} workTop=${workTop()}`;
     const before = inBar();
     settings.set_boolean('dock-attach-to-edge', true);
     settings.set_boolean('dock-menus-grow', true);
@@ -3459,7 +3487,7 @@ export default class LgDriver extends Extension {
     // The buttons' highlight is a pill in the middle of the dock, cut out by the generated borders.
     const quick = panel.statusArea.quickSettings;
     const pill = quick.height - 2 * quick.get_theme_node().get_border_width(St.Side.TOP);
-    const on = inBar() === 0 && inDock() === before && !Main.layoutManager.panelBox.visible && pill <= 46;
+    const on = inBar() === 0 && inDock() === before && !Main.layoutManager.panelBox.visible && pill <= 46 && workTop() === 0;
     log(`dockbar on: ${state()} pill=${pill} of ${quick.height} order=${settings.get_strv('dock-bar-order')} ${on ? 'OK' : 'NG'}`);
     const full = [m.x, m.y, m.width, m.height];
     await shot('dockbar-on', full);
@@ -3483,7 +3511,7 @@ export default class LgDriver extends Extension {
     settings.set_boolean('top-bar-in-dock', false);
     await sleep(1500);
     const off = inBar() === before && inDock() === 0 && Main.layoutManager.panelBox.visible &&
-      panel.statusArea.activities.container.visible;
+      panel.statusArea.activities.container.visible && workTop() >= Main.layoutManager.panelBox.height;
     log(`dockbar off: ${state()} ${off ? 'OK' : 'NG'}`);
     await shot('dockbar-off', full);
     // An icon left off the quick settings button stays hidden, and comes back with the setting.
@@ -3499,6 +3527,293 @@ export default class LgDriver extends Extension {
     settings.set_boolean('top-bar-in-dock', true);
     await sleep(2000);
     this._dockBarButtons = before;
+  }
+
+  // The menu of GNOME's Places Status Indicator (run-glass.sh with LG_EXTRA_EXTENSIONS set to the path of a
+  // places-menu@gnome-shell-extensions.gcampax.github.com folder): it is found among the extra top bar menus and
+  // opens with glass.
+  async _places(m) {
+    const button = Main.panel.statusArea['places-menu'];
+    if (!button) {
+      log('places: Places Status Indicator is not running');
+      return;
+    }
+    const ext = Extension.lookupByUUID(LG_UUID);
+    const pmm = ext.stateObj?._panelMenuManager ?? ext._panelMenuManager;
+    await sleep(1000);
+    button.menu.open(true);
+    await sleep(1500);
+    const attached = [...(pmm?._menus?.values() ?? [])].map(entry => entry.name);
+    const glass = findActors(Main.layoutManager.uiGroup, a => a.constructor.name.includes('Glass') && a.mapped && a.visible).length;
+    await shot('places-open', [m.x, m.y, m.width, m.height]);
+    button.menu.close(false);
+    await sleep(800);
+    const ok = attached.some(name => name.includes('places'));
+    log(`places: glass menus=${JSON.stringify(attached)} mapped glass actors=${glass} ${ok ? 'OK' : 'NG'}`);
+  }
+
+  // A window moved to the next workspace with Super+Shift+Page Down and dragged back in the overview onto the first
+  // workspace's thumbnail, with Liquid Glass on and off: where the window ends up and whether the switch animated.
+  async _wsMove(m) {
+    new Gio.Settings({schema_id: 'org.gnome.mutter'}).set_boolean('dynamic-workspaces', false);
+    new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'}).set_int('num-workspaces', 3);
+    new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).set_boolean('enable-hot-corners', false);
+    const backend = SHELL_MAJOR >= 48 ? global.stage.context.get_backend() : Clutter.get_default_backend();
+    const seat = backend.get_default_seat();
+    const pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const t = () => GLib.get_monotonic_time();
+    const keys = async (...syms) => {
+      for (const k of syms) keyboard.notify_keyval(t(), k, Clutter.KeyState.PRESSED);
+      for (const k of [...syms].reverse()) keyboard.notify_keyval(t(), k, Clutter.KeyState.RELEASED);
+    };
+    let a = await this._spawn(['foot', '-o', 'colors.background=d02020', '-T', 'lgdrv-ws'], 'lgdrv-ws');
+    if (!a) return;
+    const wm = global.workspace_manager;
+    for (const on of [true, false]) {
+      if (!on) {
+        Main.extensionManager.disableExtension(LG_UUID);
+        await sleep(1500);
+        // That disabled this extension too, which closed the window it had opened.
+        a = await this._spawn(['foot', '-o', 'colors.background=d02020', '-T', 'lgdrv-ws'], 'lgdrv-ws');
+        if (!a) return;
+      }
+      wm.get_workspace_by_index(0).activate(global.get_current_time());
+      a.win.change_workspace_by_index(0, false);
+      a.win.activate(global.get_current_time());
+      await sleep(1500);
+      let animated = 0;
+      const id = global.stage.connect('after-paint', () => { if (Main.wm._workspaceAnimation?._switchData) animated++; });
+      await keys(Clutter.KEY_Super_L, Clutter.KEY_Shift_L, Clutter.KEY_Page_Down);
+      await sleep(1500);
+      global.stage.disconnect(id);
+      const keyed = `${a.win.get_workspace()?.index()}/${wm.get_active_workspace_index()} animated-frames=${animated}`;
+      await shot(`wsmove-${on ? 'on' : 'off'}-keyed`, [m.x, m.y, m.width, m.height]);
+      Main.overview.show();
+      await sleep(2000);
+      const clone = findActors(Main.layoutManager.overviewGroup, c => c.metaWindow === a.win && c.mapped)[0];
+      const thumbs = findActors(Main.layoutManager.overviewGroup, c => c.constructor.name === 'WorkspaceThumbnail' && c.mapped);
+      const target = thumbs.find(th => th.metaWorkspace?.index() === 0);
+      let dragged = 'no clone or thumbnail';
+      if (clone && target) {
+        const [cx, cy] = clone.get_transformed_position(); const [cw, ch] = clone.get_transformed_size();
+        const [tx, ty] = target.get_transformed_position(); const [tw, th] = target.get_transformed_size();
+        pointer.notify_absolute_motion(t(), cx + cw / 2, cy + ch / 2); await sleep(300);
+        pointer.notify_button(t(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED); await sleep(200);
+        for (let i = 1; i <= 20; i++) {
+          pointer.notify_absolute_motion(t(), cx + cw / 2 + (tx + tw / 2 - cx - cw / 2) * i / 20, cy + ch / 2 + (ty + th / 2 - cy - ch / 2) * i / 20);
+          await sleep(40);
+        }
+        await sleep(400);
+        pointer.notify_button(t(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        await sleep(1000);
+        dragged = `${a.win.get_workspace()?.index()}`;
+      }
+      await shot(`wsmove-${on ? 'on' : 'off'}-dragged`, [m.x, m.y, m.width, m.height]);
+      Main.overview.hide();
+      await sleep(1500);
+      const ok = keyed.startsWith('1/1') && animated > 5 && dragged === '0';
+      log(`wsmove: lg=${on} keyed window/active=${keyed} dragged-to=${dragged} ${ok ? 'OK' : 'NG'}`);
+    }
+    Main.extensionManager.enableExtension(LG_UUID);
+    await sleep(1500);
+  }
+
+  // Nothing is drawn while nothing changes: not on an idle desktop, and only a few times in two seconds once a menu's
+  // springs have settled (with $LG_DRV_SHELL_THEME, a theme's transitions too).
+  async _settle(settings, m) {
+    settings.set_boolean('enable-quick-settings-animation', true);
+    settings.set_boolean('enable-menu-animation', true);
+    await sleep(1500);
+    const results = [];
+    {
+      let paints = 0;
+      const id = global.stage.connect('after-paint', () => paints++);
+      await sleep(5000);
+      global.stage.disconnect(id);
+      results.push(`idle-5s=${paints}`);
+    }
+    for (const name of ['quickSettings', 'dateMenu']) {
+      const menu = Main.panel.statusArea[name].menu;
+      menu.open(true);
+      await sleep(3000);
+      let paints = 0;
+      const id = global.stage.connect('after-paint', () => paints++);
+      await sleep(2000);
+      global.stage.disconnect(id);
+      results.push(`${name}-2s=${paints}`);
+      await shot(`settle-${name}`, [m.x, m.y, m.width, m.height]);
+      menu.close(true);
+      await sleep(1500);
+    }
+    // The idle count allows the clock's ticks: one a second.
+    const ok = results.every(r => Number(r.split('=')[1]) <= (r.startsWith('idle') ? 12 : 10));
+    log(`settle: paints ${results.join(' ')} ${ok ? 'OK' : 'NG'}`);
+  }
+
+  // Quick Settings with adaptive text over a dark wallpaper, under a shell theme whose toggles are pale and
+  // translucent as WhiteSur's (LG_DRV_SHELL_THEME=tools/backdrop-spike/fixtures/pale-toggles.css,
+  // LG_DRV_WALLPAPER=tools/backdrop-spike/fixtures/dark.png): the text on an unchecked toggle has to read against the
+  // toggle, not the wallpaper behind the glass.
+  async _qsPale(settings, m) {
+    settings.set_boolean('quick-settings-enable-adaptive-text-color', true);
+    await sleep(1000);
+    const qs = Main.panel.statusArea.quickSettings.menu;
+    qs.open(false);
+    await sleep(4000);
+    const toggles = findActors(qs.actor, a => a.has_style_class_name?.('quick-toggle') && a.mapped && !a.checked);
+    const rows = toggles.map(toggle => {
+      const label = findActors(toggle, a => a instanceof St.Label && a.text && a.mapped)[0];
+      const bg = toggle.get_theme_node().get_background_color();
+      const fg = label?.get_theme_node().get_foreground_color();
+      const luma = c => (0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue) / 255;
+      return { text: label?.text, bg: `${bg.red},${bg.green},${bg.blue},${bg.alpha}`, fg: fg ? Math.round(luma(fg) * 100) : null };
+    });
+    // Text over a pale toggle has to be the dark one.
+    const pale = rows.filter(r => Number(r.bg.split(',')[3]) >= 100 && Number(r.bg.split(',')[0]) > 200);
+    const ok = pale.length > 0 && pale.every(r => r.fg !== null && r.fg < 50);
+    log(`qspale: ${JSON.stringify(rows)} ${ok ? 'OK' : 'NG'}`);
+    await shot('qspale', [m.x, m.y, m.width, m.height]);
+    qs.close(false);
+    await sleep(800);
+  }
+
+  // Dragging the first favorite in the dock past the second puts it after it, with Liquid Glass on and off.
+  async _dockDrag(settings, m) {
+    settings.set_boolean('dock-attach-to-edge', true);
+    new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).set_boolean('enable-hot-corners', false);
+    const shell = new Gio.Settings({schema_id: 'org.gnome.shell'});
+    const backend = SHELL_MAJOR >= 48 ? global.stage.context.get_backend() : Clutter.get_default_backend();
+    const pointer = backend.get_default_seat().create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const move = async (x, y, steps = 12, from = null) => {
+      for (let i = 1; i <= steps; i++) {
+        const [fx, fy] = from ?? [x, y];
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), fx + (x - fx) * i / steps, fy + (y - fy) * i / steps);
+        await sleep(30);
+      }
+    };
+    const drag = async label => {
+      await sleep(2000);
+      const dash = findActor(Main.layoutManager.uiGroup, 'dashtodockDashContainer');
+      const icons = findActors(dash, a => a.app && typeof a.getInterestingWindows === 'function' && a.mapped);
+      const before = shell.get_strv('favorite-apps');
+      if (icons.length < 2) {
+        log(`dockdrag ${label}: only ${icons.length} icons`);
+        return false;
+      }
+      const centre = a => {
+        const [x, y] = a.get_transformed_position();
+        return [x + a.width / 2, y + a.height / 2];
+      };
+      const [ax, ay] = centre(icons[0]);
+      const [bx, by] = centre(icons[1]);
+      let began = 0;
+      const beginId = Main.overview.connect('item-drag-begin', () => began++);
+      await move(ax, ay);
+      await sleep(400);
+      pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+      await sleep(100);
+      await move(ax + 30, ay - 10, 6, [ax, ay]);
+      // Past the second icon's middle, then a little to and fro so the dash places its gap there.
+      const tx = bx + (bx - ax) * 0.7;
+      await move(tx, by, 20, [ax + 30, ay - 10]);
+      await sleep(500);
+      await move(tx + 4, by, 4, [tx, by]);
+      await move(tx, by, 4, [tx + 4, by]);
+      await sleep(800);
+      pointer.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+      await sleep(1500);
+      Main.overview.disconnect(beginId);
+      const after = shell.get_strv('favorite-apps');
+      const ok = after[0] === before[1] && after[1] === before[0];
+      log(`dockdrag ${label}: icons at ${[ax, ay, bx, by].map(Math.round)} drags=${began} ` +
+        `${before.slice(0, 3)} -> ${after.slice(0, 3)} ${ok ? 'OK' : 'NG'}`);
+      shell.set_strv('favorite-apps', before);
+      await move(m.x + m.width / 2, m.y + 300);
+      return ok;
+    };
+    await drag('with glass');
+    // The parts that put something of their own on the dock's icons or over the dock.
+    const variants = [
+      ['tinted icons', {'icon-style-dock': true}],
+      ['clear icons', {'icon-style-dock': true, 'icon-style-mode': 'clear'}],
+      ['window previews', {'dock-window-previews': true}],
+      ['top bar in the dock', {'top-bar-in-dock': true}],
+    ];
+    for (const [label, values] of variants) {
+      for (const [key, value] of Object.entries(values))
+        typeof value === 'boolean' ? settings.set_boolean(key, value) : settings.set_string(key, value);
+      await drag(label);
+      for (const key of Object.keys(values))
+        settings.reset(key);
+    }
+    Main.extensionManager.disableExtension(LG_UUID);
+    await drag('without glass');
+    Main.extensionManager.enableExtension(LG_UUID);
+    await sleep(3000);
+  }
+
+  // What a laptop goes through on resume, several times over: the screens blank and come back, and the monitors
+  // are configured again. The paint time with a window redrawing under the glass, and the glasses on the stage,
+  // must be what they were before.
+  async _resume(settings, m) {
+    settings.set_boolean('enable-desktop-widgets', true);
+    settings.set_boolean('enable-glass-clock', true);
+    const app = await this._spawn(['gjs', '-m', `${this.path}/ticker-app.js`], 'lgdrv-ticker');
+    app?.win.move_resize_frame(false, m.x + 40, m.y + 40, 500, 300);
+    const dateMenu = Main.panel.statusArea.dateMenu.menu;
+    const measure = async () => {
+      dateMenu.open(false);
+      await sleep(1500);
+      let start = 0, total = 0, frames = 0;
+      const ids = [
+        global.stage.connect('before-paint', () => { start = GLib.get_monotonic_time(); }),
+        global.stage.connect('after-paint', () => { total += GLib.get_monotonic_time() - start; frames++; }),
+      ];
+      // The menu's glass is redrawn with the ticking window under it.
+      const tick = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => { dateMenu.actor.queue_redraw(); return GLib.SOURCE_CONTINUE; });
+      await sleep(3000);
+      GLib.Source.remove(tick);
+      for (const id of ids) global.stage.disconnect(id);
+      dateMenu.close(false);
+      await sleep(800);
+      return { frames, paintUs: Math.round(total / Math.max(frames, 1)), glasses: this._leftovers().length };
+    };
+    // The shell owns this service itself, so the call cannot wait on the main loop.
+    const displayConfig = mode => new Promise((resolve, reject) => Gio.DBus.session.call('org.gnome.Mutter.DisplayConfig',
+      '/org/gnome/Mutter/DisplayConfig', 'org.freedesktop.DBus.Properties', 'Set',
+      new GLib.Variant('(ssv)', ['org.gnome.Mutter.DisplayConfig', 'PowerSaveMode', new GLib.Variant('i', mode)]),
+      null, Gio.DBusCallFlags.NONE, 5000, null, (bus, res) => {
+        try {
+          resolve(bus.call_finish(res));
+        } catch (e) {
+          reject(e);
+        }
+      }));
+    await sleep(3000);
+    const before = await measure();
+    const manager = global.backend.get_monitor_manager();
+    let changes = 0;
+    const modeId = manager.connect('power-save-mode-changed', () => changes++);
+    let blanked = 'ok';
+    for (let i = 0; i < 5; i++) {
+      try {
+        await displayConfig(3);
+        await sleep(1500);
+        await displayConfig(0);
+      } catch (e) {
+        blanked = `${e.message}`;
+      }
+      global.backend.get_monitor_manager().emit('monitors-changed');
+      await sleep(1500);
+    }
+    manager.disconnect(modeId);
+    blanked += ` changes=${changes}`;
+    await sleep(2000);
+    const after = await measure();
+    const ok = after.glasses === before.glasses && after.paintUs < before.paintUs * 1.5 + 500 && after.frames >= before.frames * 0.7;
+    log(`resume: power save ${blanked}; before ${JSON.stringify(before)} after ${JSON.stringify(after)} ${ok ? 'OK' : 'NG'}`);
+    app?.proc.force_exit();
   }
 
   // The pointer on the dock: an app's name grows out of the dock's glass, and an app with a window shows its
@@ -3782,7 +4097,6 @@ export default class LgDriver extends Extension {
       settings.set_int('glass-clock-size', Number(GLib.getenv('LG_DRV_CLOCK_SIZE') ?? 240));
       settings.set_double('glass-clock-height', Number(GLib.getenv('LG_DRV_CLOCK_HEIGHT') ?? 1));
       settings.set_double('glass-clock-stretch', Number(GLib.getenv('LG_DRV_CLOCK_STRETCH') ?? 1));
-      settings.set_string('glass-clock-tall-style', GLib.getenv('LG_DRV_CLOCK_STYLE') ?? 'even');
       const font = GLib.getenv('LG_DRV_CLOCK_FONT');
       if (font !== null) settings.set_string('glass-clock-font', font);
       const {GlassClock} = await this._lgModule('desktop/clock.js');
@@ -3851,7 +4165,17 @@ export default class LgDriver extends Extension {
       settings.set_double('glass-clock-stretch', Number(GLib.getenv('LG_DRV_CLOCK_STRETCH') ?? 1.3));
       const font = GLib.getenv('LG_DRV_CLOCK_FONT');
       if (font !== null) settings.set_string('glass-clock-font', font);
-      settings.set_boolean('glass-clock-show-date', false);
+      // $LG_DRV_CLOCK_DATE=1 shows the date above it; $LG_DRV_CLOCK_DATE_GLASS picks whether the date is glass.
+      settings.set_boolean('glass-clock-show-date', GLib.getenv('LG_DRV_CLOCK_DATE') === '1');
+      const dateGlass = GLib.getenv('LG_DRV_CLOCK_DATE_GLASS');
+      if (dateGlass !== null) settings.set_boolean('glass-clock-date-glass', dateGlass === '1');
+      // $LG_DRV_CLOCK_DATE_SCALE, _WEIGHT and _POSITION set the date's own look.
+      const dateScale = GLib.getenv('LG_DRV_CLOCK_DATE_SCALE');
+      if (dateScale !== null) settings.set_double('glass-clock-date-scale', Number(dateScale));
+      const dateWeight = GLib.getenv('LG_DRV_CLOCK_DATE_WEIGHT');
+      if (dateWeight !== null) settings.set_string('glass-clock-date-weight', dateWeight);
+      const datePosition = GLib.getenv('LG_DRV_CLOCK_DATE_POSITION');
+      if (datePosition !== null) settings.set_string('glass-clock-date-position', datePosition);
       // $LG_DRV_CLOCK_TEXT shows that instead of the time.
       const text = GLib.getenv('LG_DRV_CLOCK_TEXT');
       if (text) (await this._lgModule('desktop/clock.js')).GlassClock.prototype._timeText = () => text;
@@ -3862,6 +4186,159 @@ export default class LgDriver extends Extension {
       const [x, y] = clock.get_transformed_position();
       const [w, h] = clock.get_transformed_size();
       await shot('clock-alone', [x, y, w, h]);
+    }
+    if (parts.includes('dateedit')) {
+      // Sizes the date from its menu and by clicking it while the clock is
+      // edited, and checks that its center stays where it was.
+      settings.set_string('glass-clock-font', GLib.getenv('LG_DRV_CLOCK_FONT') ?? 'Space Grotesk Light');
+      settings.set_string('glass-clock-position', 'center');
+      settings.set_int('glass-clock-size', Number(GLib.getenv('LG_DRV_CLOCK_SIZE') ?? 240));
+      settings.set_double('glass-clock-height', 1);
+      settings.set_double('glass-clock-stretch', 1.3);
+      settings.set_double('glass-clock-date-scale', Number(GLib.getenv('LG_DRV_CLOCK_DATE_SCALE') ?? 1));
+      settings.set_string('glass-clock-date-weight', GLib.getenv('LG_DRV_CLOCK_DATE_WEIGHT') ?? 'Light');
+      settings.set_string('glass-clock-date-position', GLib.getenv('LG_DRV_CLOCK_DATE_POSITION') ?? 'above');
+      settings.set_boolean('glass-clock-date-glass', true);
+      settings.set_boolean('glass-clock-show-date', true);
+      settings.set_boolean('enable-glass-clock', true);
+      new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).set_boolean('enable-hot-corners', false);
+      await sleep(Number(GLib.getenv('LG_DRV_CLOCK_WAIT') ?? 11000));
+      const lg = Extension.lookupByUUID(LG_UUID);
+      const layer = lg.stateObj?._desktopLayer ?? lg._desktopLayer;
+      const item = layer._items.get('clock');
+      const rounded = r => r ? [r.x, r.y, r.width, r.height].map(Math.round) : null;
+      const centre = r => [r.x + r.width / 2, r.y + r.height / 2];
+      const before = item.dateRect();
+      log(`dateedit: date=${JSON.stringify(rounded(before))}`);
+      if (!before) {
+        log('dateedit: no date');
+      } else {
+        const backend = SHELL_MAJOR >= 48 ? global.stage.context.get_backend() : Clutter.get_default_backend();
+        const pointer = backend.get_default_seat().create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        await sleep(300);
+        const t = () => GLib.get_monotonic_time();
+        const move = async (x, y) => {
+          pointer.notify_absolute_motion(t(), x, y);
+          await sleep(60);
+        };
+        const click = async (x, y, button = Clutter.BUTTON_PRIMARY) => {
+          await move(x, y);
+          pointer.notify_button(t(), button, Clutter.ButtonState.PRESSED);
+          await sleep(60);
+          pointer.notify_button(t(), button, Clutter.ButtonState.RELEASED);
+          await sleep(300);
+        };
+        const drag = async ([x, y], [dx, dy]) => {
+          await move(x, y);
+          pointer.notify_button(t(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+          for (let i = 1; i <= 10; i++) await move(x + dx * i / 10, y + dy * i / 10);
+          pointer.notify_button(t(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+          await sleep(400);
+        };
+        const menuItems = () => Main.layoutManager.uiGroup.get_children()
+          .flatMap(c => findActors(c, a => a instanceof PopupMenu.PopupMenuItem && a.mapped));
+        const start = centre(before);
+        await click(...start, Clutter.BUTTON_SECONDARY);
+        await sleep(500);
+        const items = menuItems();
+        log(`dateedit: menu=${items.map(i => i.label.text).join(',')}`);
+        const action = items.find(i => i.label.text === 'Resize Date');
+        if (!action) {
+          log('dateedit: no Resize Date action');
+        } else {
+          const [ax, ay] = action.get_transformed_position();
+          await click(ax + 20, ay + 10);
+          await sleep(800);
+          log(`dateedit: menu opened edit=${!!layer._edit} dateMode=${!!layer._edit?._dateMode}`);
+          const [sx, sy] = [start[0] + before.width * 0.25, start[1]];
+          await drag([sx, sy], [before.width * 0.4, 0]);
+          await sleep(3000);
+          const after = item.dateRect();
+          if (after) {
+            const [c0, c1] = [centre(before), centre(after)];
+            const moved = Math.hypot(c1[0] - c0[0], c1[1] - c0[1]);
+            log(`dateedit: drag scale=${settings.get_double('glass-clock-date-scale').toFixed(3)} ` +
+              `date=${JSON.stringify(rounded(before))}->${JSON.stringify(rounded(after))} center moved=${moved.toFixed(1)}px ` +
+              `${settings.get_double('glass-clock-date-scale') > 1 && moved <= 2 ? 'OK' : 'NG'}`);
+            await shot('dateedit-scaled', [m.x, m.y, m.width, m.height]);
+          } else {
+            log('dateedit: no date after the drag');
+          }
+          layer._edit?.end();
+          await sleep(500);
+        }
+      }
+      // A click on the date while the clock's frame is up puts it in date mode.
+      layer._startEdit(item);
+      await sleep(800);
+      const second = item.dateRect();
+      if (second) {
+        const backend = SHELL_MAJOR >= 48 ? global.stage.context.get_backend() : Clutter.get_default_backend();
+        const pointer = backend.get_default_seat().create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+        const t = () => GLib.get_monotonic_time();
+        pointer.notify_absolute_motion(t(), ...centre(second));
+        await sleep(100);
+        pointer.notify_button(t(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+        await sleep(100);
+        pointer.notify_button(t(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        await sleep(600);
+        log(`dateedit: click while clock edit -> dateMode=${!!layer._edit?._dateMode} ${layer._edit?._dateMode ? 'OK' : 'NG'}`);
+        await shot('dateedit-click', [m.x, m.y, m.width, m.height]);
+      }
+      layer._edit?.end();
+    }
+    if (parts.includes('datefont')) {
+      // Changes the clock's font with the date shown: the date's glass must be
+      // made again in the new font, not keep the old texture.
+      settings.set_string('glass-clock-font', 'Space Grotesk Light');
+      settings.set_string('glass-clock-position', 'center');
+      settings.set_int('glass-clock-size', 240);
+      settings.set_double('glass-clock-height', 1);
+      settings.set_double('glass-clock-stretch', 1.3);
+      settings.set_double('glass-clock-date-scale', Number(GLib.getenv('LG_DRV_CLOCK_DATE_SCALE') ?? 1));
+      settings.set_string('glass-clock-date-position', GLib.getenv('LG_DRV_CLOCK_DATE_POSITION') ?? 'above');
+      settings.set_boolean('glass-clock-date-glass', true);
+      settings.set_boolean('glass-clock-show-date', true);
+      settings.set_boolean('enable-glass-clock', true);
+      await sleep(Number(GLib.getenv('LG_DRV_CLOCK_WAIT') ?? 11000));
+      const lg = Extension.lookupByUUID(LG_UUID);
+      const layer = lg.stateObj?._desktopLayer ?? lg._desktopLayer;
+      const item = layer._items.get('clock');
+      const state = label => log(`datefont ${label}: font=${settings.get_string('glass-clock-font')} ` +
+        `wanted=${item._dateWanted} texSize=${item._dateTextureSize} texFont=${item._dateTextureFont} ` +
+        `tex=${!!item._dateTexture} rect=${JSON.stringify(item._dateRect?.map(Math.round))} ` +
+        `glass=${JSON.stringify(item._dateGlass.get_transformed_size().map(Math.round))} label=${item._date.visible}`);
+      state('before');
+      settings.set_string('glass-clock-date-weight', 'Bold');
+      await sleep(4000);
+      state('date weight bold');
+      settings.set_string('glass-clock-date-weight', '');
+      await sleep(4000);
+      state('date weight same');
+      settings.set_string('glass-clock-font', 'Barlow Condensed Light');
+      await sleep(150);
+      state('barlow early');
+      await sleep(4850);
+      state('barlow');
+      settings.set_string('glass-clock-font', 'Space Grotesk Bold');
+      await sleep(5000);
+      state('space bold');
+      settings.set_int('glass-clock-size', 250);
+      await sleep(5000);
+      state('size 250');
+      settings.set_string('glass-clock-date-weight', 'Bold');
+      await sleep(4000);
+      state('date bold');
+      settings.set_string('glass-clock-date-weight', '');
+      for (const font of ['Antonio Light', 'Sofia Sans Extra Condensed Light', 'Barlow Condensed Regular', 'Saira Extra Condensed SemiBold'])
+        settings.set_string('glass-clock-font', font);
+      settings.set_string('glass-clock-font', 'Space Grotesk Regular');
+      await sleep(6000);
+      state('rapid -> space regular');
+      const clock = findActor(global.window_group, 'liquid-glass-desktop-clock');
+      const [x, y] = clock.get_transformed_position();
+      const [w, h] = clock.get_transformed_size();
+      await shot('datefont', [x, y, w, h]);
     }
     if (parts.includes('clockkeys')) {
       // The arrow keys while the clock is moved and resized: plain, with Shift and with Control. The time is held
@@ -4203,10 +4680,23 @@ export default class LgDriver extends Extension {
       const texts = weather ? findActors(weather, a => a instanceof St.Label).map(l => l.text).filter(Boolean) : [];
       log(`weather: ${texts.join(' | ').replace(/\n/g, ' / ')}`);
       await shot('widgets', [m.x, m.y, m.width, m.height]);
+      // The card's right-click menu has a refresh, which asks for the forecast again.
+      const lg = Extension.lookupByUUID(LG_UUID);
+      const layer = lg.stateObj?._desktopLayer ?? lg._desktopLayer;
+      const card = layer._items.get('weather');
+      layer._openMenu(card, m.x + 200, m.y + 200);
+      await sleep(800);
+      const labels = layer._menu._getMenuItems().map(item => item.label?.text).filter(Boolean);
+      const refresh = layer._menu._getMenuItems().find(item => item.label?.text === 'Refresh Weather');
+      refresh?.activate(Clutter.get_current_event());
+      await sleep(8000);
+      const again = findActors(weather, a => a instanceof St.Label).map(l => l.text).filter(Boolean);
+      const ok = !!refresh && again.some(t => t.includes('°'));
+      log(`weather menu: ${labels.join(', ')}; after refresh: ${again.slice(0, 2).join(' | ')} ${ok ? 'OK' : 'NG'}`);
     }
     if (parts.includes('clock')) {
       settings.set_boolean('enable-glass-clock', true);
-      await sleep(3000);
+      await sleep(Number(GLib.getenv('LG_DRV_CLOCK_WAIT') ?? 3000));
       await shot('clock', [m.x, m.y, m.width, m.height]);
       for (const position of ['top-left', 'bottom-right']) {
         settings.set_string('glass-clock-position', position);
@@ -4241,6 +4731,26 @@ export default class LgDriver extends Extension {
         await sleep(2500 + (i * 137) % 700);
         log(`widgetcolors: round ${i} ${colours()}`);
       }
+      // The card's own refresh button: the forecast stays and every frame's text has one colour.
+      const refresh = findActors(weather, a => a instanceof St.Button && a.has_style_class_name('lg-refresh'))[0];
+      const texts = () => findActors(weather, a => a instanceof St.Label).length;
+      const seen = new Set();
+      let loading = false;
+      // The loading text may last less than a poll, so every label that stays is watched.
+      const watched = findActors(weather, a => a instanceof St.Label).map(label =>
+        [label, label.connect('notify::text', () => { if (label.text === 'Loading…') loading = true; })]);
+      refresh?.emit('clicked', 1);
+      for (let t = 0; t < 120; t++) {
+        await sleep(50);
+        const now = colours();
+        if (now.includes(' ')) seen.add(now);
+      }
+      for (const [label, id] of watched) label.disconnect(id);
+      log(`widgetcolors: refresh button=${!!refresh} labels=${texts()} loading shown=${loading} mixed frames=${[...seen].join('|') || 'none'} ` +
+        `${refresh && !loading && seen.size === 0 ? 'OK' : 'NG'}`);
+      const cardRect = [...weather.get_transformed_position(), ...weather.get_transformed_size()].map(Math.round);
+      log(`widgetcolors: card at ${cardRect} mapped=${weather.mapped} opacity=${weather.opacity}`);
+      await shot('widgetcolors-card', cardRect);
       await shot('widgetcolors', [m.x, m.y, m.width, m.height]);
     }
     if (parts.includes('osdreshow')) {
@@ -4487,6 +4997,30 @@ export default class LgDriver extends Extension {
       await this._nanRelay(settings);
     if (parts.includes('notifstack'))
       await this._notifStack();
+    if (parts.includes('bmsparts')) {
+      this._traceTopBarStyle();
+      const bms = Extension.lookupByUUID('blur-my-shell@aunetx');
+      const style = GLib.getenv('LG_DRV_BMS_TOPBAR');
+      if (style) { log(`bmsparts: top-bar-style ${style}`); settings.set_string('top-bar-style', style); await sleep(2000); log('bmsparts: top bar set'); }
+      for (const p of (GLib.getenv('LG_DRV_BMS_PARTS') ?? 'popup,panel,dash-to-dock,applications').split(',')) {
+        log(`bmsparts: turning on ${p}`);
+        bms.getSettings(`org.gnome.shell.extensions.blur-my-shell.${p}`).set_boolean('blur', true);
+        await sleep(2000);
+        log(`bmsparts: ${p} on, frames so far ${this._frames}`);
+      }
+    }
+    if (parts.includes('places'))
+      await this._places(m);
+    if (parts.includes('wsmove'))
+      await this._wsMove(m);
+    if (parts.includes('settle'))
+      await this._settle(settings, m);
+    if (parts.includes('qspale'))
+      await this._qsPale(settings, m);
+    if (parts.includes('dockdrag'))
+      await this._dockDrag(settings, m);
+    if (parts.includes('resume'))
+      await this._resume(settings, m);
     if (parts.includes('widgetflicker'))
       await this._widgetFlicker(settings, m);
     // Everything switched on, the launcher open: disabling has to leave nothing.
@@ -4499,7 +5033,9 @@ export default class LgDriver extends Extension {
     if (this._dockBarButtons) {
       const back = [Main.panel._leftBox, Main.panel._centerBox, Main.panel._rightBox].reduce((n, box) => n + box.get_n_children(), 0);
       const shown = Main.layoutManager.panelBox.visible;
-      log(`dockbar disabled: bar=${back} panelBox=${shown} ${back === this._dockBarButtons && shown ? 'OK' : 'NG'}`);
+      const top = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex).y - m.y;
+      const ok = back === this._dockBarButtons && shown && top >= Main.layoutManager.panelBox.height;
+      log(`dockbar disabled: bar=${back} panelBox=${shown} workTop=${top} ${ok ? 'OK' : 'NG'}`);
     }
     Main.extensionManager.enableExtension(LG_UUID);
     await sleep(4000);

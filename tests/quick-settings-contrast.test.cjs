@@ -79,7 +79,7 @@ function fixture(background = dark, luma = 0.7) {
   Object.assign(manager, {_adaptiveConfig: {...AdaptiveContrastConfig}, _adaptiveInFlight: false,
     _contrastSampler: sampler, _styledActors: new Map(), _styledButtons: new Map(),
     _buttonSignalIds: new Map(), _adaptiveTimerId: 0, _buttonTimerId: 0, _buttonIdleIds: new Set(),
-    _backdropColors: new Map(), _backdropSignals: new Map(), _sampleColors: new Map(),
+    _backdrops: new Map(), _backdropSignals: new Map(), _sampleColors: new Map(),
     _dirtyBackdropRoots: new Set(), _backdropRefreshId: 0, _applyingForeground: false, _adaptiveGeneration: 0,
     menu: {actor: root, isOpen: true}, _logger: {error(message) { throw Error(message); }}});
   const sample = async () => { manager._updateAdaptiveTextColors(true); await new Promise(resolve => setImmediate(resolve)); };
@@ -109,6 +109,28 @@ for (const alpha of [255, 204]) test(`dark Quick Settings tile (alpha=${alpha}) 
 test('bright tile gets dark text even when the glass is dark', async () => {
   const f = fixture(bright, 0.01); await f.sample();
   assert.equal(f.label._currentTargetColor, '#1a1a1a');
+});
+
+test('a pale translucent tile (WhiteSur) gets dark text over dark glass, a faint one keeps light text', async () => {
+  const pale = fixture({red: 255, green: 255, blue: 255, alpha: 178}, 0.02); await pale.sample();
+  assert.equal(pale.label._currentTargetColor, '#1a1a1a');
+  const faint = fixture({red: 255, green: 255, blue: 255, alpha: 26}, 0.02); await faint.sample();
+  assert.equal(faint.label._currentTargetColor, '#f2f2f2');
+});
+
+test('text on a translucent tile follows the glass under it without reading theme nodes again', async () => {
+  const f = fixture({red: 255, green: 255, blue: 255, alpha: 76}, 0.02);
+  await f.sample(); f.flush();
+  assert.equal(f.label._currentTargetColor, '#f2f2f2');
+  f.sampler.sampleLuminance = async () => 0.7;
+  f.sampler.invalidate();
+  await f.sample();
+  assert.equal(f.label._currentTargetColor, '#1a1a1a');
+  // Only a change of color reads the current one, to tween from it.
+  const reads = f.reads();
+  f.sampler.invalidate();
+  await f.sample();
+  assert.equal(f.reads(), reads);
 });
 
 test('transparent controls still follow the glass', async () => {
@@ -175,7 +197,7 @@ test('a rebuilt row adopts its own backdrop and destroyed rows are released', as
   assert.equal(label._currentTargetColor, '#1a1a1a');
   label.emit('destroy');
   assert.equal(f.manager._sampleColors.has(label), false);
-  assert.equal(f.manager._backdropColors.has(label), false);
+  assert.equal(f.manager._backdrops.has(label), false);
   assert.equal(f.manager._styledActors.has(label), false);
   button.emit('style-changed'); f.flush();
 });

@@ -59,6 +59,26 @@ export function getTransformedRect(actor) {
     return [px, py, aw, ah];
 }
 
+/**
+ * The capsule a button is highlighted with: [x, y, w, h] in stage coordinates without its border, as panel buttons
+ * draw it inside a transparent one. Other extensions anchor menus to plain Clutter actors, which have no border.
+ */
+export function buttonCapsuleRect(actor) {
+    const [x, y] = actor.get_transformed_position();
+    const [w, h] = actor.get_transformed_size();
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !(w >= 1) || !(h >= 1))
+        return null;
+    if (!(actor instanceof St.Widget))
+        return [x, y, w, h];
+    const node = actor.get_theme_node();
+    const sx = w / Math.max(actor.width, 1), sy = h / Math.max(actor.height, 1);
+    const left = node.get_border_width(St.Side.LEFT) * sx, right = node.get_border_width(St.Side.RIGHT) * sx;
+    const top = node.get_border_width(St.Side.TOP) * sy, bottom = node.get_border_width(St.Side.BOTTOM) * sy;
+    if (w - left - right < 1 || h - top - bottom < 1)
+        return [x, y, w, h];
+    return [x + left, y + top, w - left - right, h - top - bottom];
+}
+
 export function resolveMonitorGeometry(candidates) {
     const layoutManager = Main.layoutManager;
     for (const actor of candidates) {

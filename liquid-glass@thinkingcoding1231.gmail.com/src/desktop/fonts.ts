@@ -119,6 +119,11 @@ export class TrueTypeFont {
     return [at(id), at(id + 1)];
   }
 
+  /** Whether the font has a glyph for code point `c`. */
+  hasCodePoint(c: number): boolean {
+    return this._cmap.has(c);
+  }
+
   /** The glyph for code point `c`, or for the missing glyph. */
   glyph(c: number): Glyph {
     return this._glyphById(this._cmap.get(c) ?? 0, 0);
@@ -283,9 +288,18 @@ export const BUNDLED_FAMILIES: Record<string, string> = {
   'Barlow Condensed': 'BarlowCondensed',
   'Saira Extra Condensed': 'SairaExtraCondensed',
   'Sofia Sans Extra Condensed': 'SofiaSansExtraCondensed',
+  'Space Grotesk': 'SpaceGrotesk',
 };
 
 const WEIGHTS: [number, string][] = [[300, 'Light'], [400, 'Regular'], [600, 'SemiBold'], [700, 'Bold']];
+
+/** The family in `fonts/` a description such as "Barlow Condensed Light" names, or null. */
+export function shippedFamily(description: string): string | null {
+  // By name, not through Pango, which reads "Condensed" as a width and keeps
+  // only "Barlow" of "Barlow Condensed".
+  return Object.keys(BUNDLED_FAMILIES)
+    .find(name => description === name || description.startsWith(`${name} `)) ?? null;
+}
 
 /**
  * The file in `extensionPath`/fonts for a font description such as
@@ -293,10 +307,7 @@ const WEIGHTS: [number, string][] = [[300, 'Light'], [400, 'Regular'], [600, 'Se
  * does not ship that family.
  */
 export function bundledFontFile(extensionPath: string, description: string): string | null {
-  // By name, not through Pango, which reads "Condensed" as a width and keeps
-  // only "Barlow" of "Barlow Condensed".
-  const family = Object.keys(BUNDLED_FAMILIES)
-    .find(name => description === name || description.startsWith(`${name} `));
+  const family = shippedFamily(description);
   if (!family) return null;
   const file = BUNDLED_FAMILIES[family];
   const weight = Pango.FontDescription.from_string(`Sans${description.slice(family.length)}`).get_weight() as number;

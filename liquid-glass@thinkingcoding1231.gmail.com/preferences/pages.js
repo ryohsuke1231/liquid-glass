@@ -624,8 +624,12 @@ function addClock(page, controls) {
     { title: '12-hour', patch: { 'glass-clock-format': '12h' } },
   ], '', false));
   details.add(controls.toggle(group, 'Show the date', 'glass-clock-show-date'));
+  const dateGlass = controls.toggle(group, 'Date as glass', 'glass-clock-date-glass',
+    'The date is cut from the clock\'s font and drawn as glass, like the digits');
+  details.add(dateGlass, () => controls.settings.get_boolean('glass-clock-show-date'));
   for (const row of clockDepthRows(group, controls)) details.add(row);
   controls.watch(['enable-glass-clock'], () => { details.enabled = show.active; });
+  controls.watch(['glass-clock-show-date'], () => details.refresh());
 }
 
 function addSky(page, controls) {
@@ -940,11 +944,26 @@ function addClockShape(group, controls) {
   controls.number(group, 'Size', ['glass-clock-size'], 48, 960, 1, '', { slider: true });
   controls.number(group, 'Width', ['glass-clock-stretch'], 0.3, 4, 0.01, '', { slider: true });
   controls.number(group, 'Height', ['glass-clock-height'], 1, 3, 0.01, '', { slider: true });
-  controls.choice(group, 'Taller digits', [
-    { title: 'Evenly', patch: { 'glass-clock-tall-style': 'even' } },
-    { title: 'Along upright strokes', patch: { 'glass-clock-tall-style': 'upright' } },
-  ], 'How the digits grow when the height is above 1', false);
   fontRows(group, controls);
+  const dateShown = () => controls.settings.get_boolean('glass-clock-show-date');
+  const dateRows = [
+    controls.choice(group, 'Date position', [
+      { title: 'Above the digits', patch: { 'glass-clock-date-position': 'above' } },
+      { title: 'Below the digits', patch: { 'glass-clock-date-position': 'below' } },
+    ], '', false),
+    controls.number(group, 'Date size', ['glass-clock-date-scale'], 0.2, 5, 0.01,
+      'Relative to the date\'s usual size', { slider: true }),
+    controls.choice(group, 'Date weight', [
+      { title: 'Same as clock', patch: { 'glass-clock-date-weight': '' } },
+      { title: 'Light', patch: { 'glass-clock-date-weight': 'Light' } },
+      { title: 'Regular', patch: { 'glass-clock-date-weight': 'Regular' } },
+      { title: 'SemiBold', patch: { 'glass-clock-date-weight': 'SemiBold' } },
+      { title: 'Bold', patch: { 'glass-clock-date-weight': 'Bold' } },
+    ], '', false),
+  ];
+  controls.watch(['glass-clock-show-date'], () => {
+    for (const row of dateRows) row.visible = dateShown();
+  });
 }
 
 function addLauncherLayout(group, controls) {

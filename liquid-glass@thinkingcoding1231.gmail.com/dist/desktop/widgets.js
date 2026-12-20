@@ -1,5 +1,6 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import Graphene from 'gi://Graphene';
 import St from 'gi://St';
 import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
@@ -57,6 +58,11 @@ export function connectClicks(actor, onClick, onMenu) {
             onClick();
         return Clutter.EVENT_STOP;
     });
+}
+
+// One of the extension's own symbolic icons (media/), colored like text.
+function ownIcon(path, name) {
+    return new Gio.FileIcon({ file: Gio.File.new_for_path(`${path}/media/${name}-symbolic.svg`) });
 }
 
 /**
@@ -136,8 +142,9 @@ export class GlassCard {
         this._text.start(s.get_int('desktop-widget-sample-interval-ms'), sanitizeColorPreference(s.get_string('desktop-widget-adaptive-text-preference')), PREFERRED_MIN_CONTRAST);
     }
 
-    // The content changed; measure the text color again.
+    // The content changed; measure the text color again. New text takes the color the rest has until then.
     contentChanged() {
+        this._text.adopt();
         this._text.invalidate();
         this.env.relayout();
     }
@@ -295,8 +302,11 @@ export class EventsWidget extends GlassCard {
 }
 
 const HOURS = 5;
-// Open-Meteo is asked again after this long.
+// The forecast is asked for again after this long.
 const REFRESH_S = 30 * 60;
+// After a failed request, the next is this long after it (s), doubling up to REFRESH_S: at login the network may
+// not be up yet.
+const RETRY_FIRST_S = 15;
 const CONTACT = 'https://github.com/ryohsuke1231/liquid-glass';
 const USER_AGENT = `Liquid Glass GNOME Shell extension (${CONTACT})`;
 
@@ -386,10 +396,30 @@ export class WeatherWidget extends GlassCard {
     _session = null;
     _cancellable = null;
     _timerId = 0;
+    // Asks the current source for the forecast again.
+    _fetch = null;
+    _retryId = 0;
+    _retryS = RETRY_FIRST_S;
+    _failed = false;
+    _networkId;
+    _refreshIcon;
+    // A forecast is on the card, and stays there while it is asked for again.
+    _showsReport = false;
+    _keepReport = false;
 
     constructor(env) {
         super('weather', env, CARD_WIDTH);
-        this._place = new St.Label({ style_class: 'lg-title' });
+        this._place = new St.Label({ style_class: 'lg-title', x_expand: true, y_align: Clutter.ActorAlign.CENTER });
+        this._refreshIcon = new St.Icon({
+            gicon: ownIcon(env.path, 'view-refresh'), icon_size: 14, pivot_point: new Graphene.Point({ x: 0.5, y: 0.5 }),
+        });
+        const refresh = new St.Button({
+            style_class: 'lg-control lg-refresh', can_focus: true, child: this._refreshIcon, accessible_name: 'Refresh Weather',
+        });
+        refresh.connect('clicked', () => this._refresh(true));
+        const header = new St.BoxLayout({ style_class: 'lg-header' });
+        header.add_child(this._place);
+        header.add_child(refresh);
         const row = new St.BoxLayout({ style_class: 'lg-row' });
         this._icon = new St.Icon({ icon_size: 44, y_align: Clutter.ActorAlign.CENTER });
         this._temp = new St.Label({ style_class: 'lg-big', y_align: Clutter.ActorAlign.CENTER });
@@ -399,10 +429,14 @@ export class WeatherWidget extends GlassCard {
         row.add_child(this._summary);
         this._hours = new St.BoxLayout({ style_class: 'lg-hours', x_expand: true });
         this._credit = new St.Label({ style_class: 'lg-small', visible: false });
-        for (const child of [this._place, row, this._hours, this._credit])
+        for (const child of [header, row, this._hours, this._credit])
             this.box.add_child(child);
-        for (const key of ['weather-place', 'weather-temperature-unit'])
-            this._weatherSettingsIds.push(env.settings.connect(`changed::${key}`, () => this._refresh()));
+        this._weatherSettingsIds.push(env.settings.connect('changed::weather-place', () => this._refresh()));
+        this._weatherSettingsIds.push(env.settings.connect('changed::weather-temperature-unit', () => this._refresh(true)));
+        this._networkId = Gio.NetworkMonitor.get_default().connect('network-changed', (_monitor, available) => {
+            if (available && this._failed)
+                this._retryNow();
+        });
         this._refresh();
     }
 
@@ -432,10 +466,20 @@ export class WeatherWidget extends GlassCard {
         if (this._timerId)
             GLib.Source.remove(this._timerId);
         this._timerId = 0;
+        if (this._retryId)
+            GLib.Source.remove(this._retryId);
+        this._retryId = 0;
+        this._fetch = null;
     }
 
-    _refresh() {
+    // Asks the forecast again from the start; with `keep`, the one shown stays until the new one comes.
+    _refresh(keep = false) {
         this._stopSources();
+        this._keepReport = keep && this._showsReport;
+        if (keep)
+            this._spin(true);
+        this._failed = false;
+        this._retryS = RETRY_FIRST_S;
         const place = placeOf(this.env.settings);
         const client = this._shellClient();
         if (place && client) {
@@ -447,11 +491,25 @@ export class WeatherWidget extends GlassCard {
         else if (client) {
             this._client = client;
             this._clientId = client.connect('changed', () => this._showShellWeather());
+            this._fetch = () => client.update();
             client.update();
             this._showShellWeather();
         }
         else {
             this._show('Install GNOME Weather, or choose a place in the Liquid Glass preferences');
+        }
+    }
+
+    _loading() {
+        if (!this._keepReport)
+            this._show('Loading…', true);
+    }
+
+    _spin(on) {
+        this._refreshIcon.remove_all_transitions();
+        this._refreshIcon.rotation_angle_z = 0;
+        if (on) {
+            this._refreshIcon.ease({ rotation_angle_z: 360, duration: 900, mode: Clutter.AnimationMode.LINEAR, repeatCount: -1 });
         }
     }
 
@@ -461,6 +519,7 @@ export class WeatherWidget extends GlassCard {
 
     // Asks again every REFRESH_S.
     _every(fn) {
+        this._fetch = fn;
         fn();
         if (this._timerId)
             GLib.Source.remove(this._timerId);
@@ -470,7 +529,42 @@ export class WeatherWidget extends GlassCard {
         });
     }
 
-    _show(report) {
+    _fail(message) {
+        this._failed = true;
+        this._show(message);
+        // The shell's client reports again on every change while it stays without a forecast.
+        if (this._retryId)
+            return;
+        this._retryId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, this._retryS, () => {
+            this._retryId = 0;
+            this._fetch?.();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._retryS = Math.min(this._retryS * 2, REFRESH_S);
+    }
+
+    _retryNow() {
+        if (this._retryId)
+            GLib.Source.remove(this._retryId);
+        this._retryId = 0;
+        this._fetch?.();
+    }
+
+    _succeed(report) {
+        this._failed = false;
+        this._retryS = RETRY_FIRST_S;
+        if (this._retryId)
+            GLib.Source.remove(this._retryId);
+        this._retryId = 0;
+        this._show(report);
+    }
+
+    _show(report, loading = false) {
+        if (!loading) {
+            this._keepReport = false;
+            this._spin(false);
+        }
+        this._showsReport = typeof report !== 'string';
         if (typeof report === 'string') {
             this._place.text = 'Weather';
             this._icon.icon_name = 'weather-severe-alert-symbolic';
@@ -558,10 +652,13 @@ export class WeatherWidget extends GlassCard {
             return;
         }
         if (!info.is_valid()) {
-            this._show(client.loading ? 'Loading…' : 'Weather is not available right now');
+            if (client.loading)
+                this._loading();
+            else
+                this._fail('Weather is not available right now');
             return;
         }
-        this._show(this._gweatherReport(info, null, ''));
+        this._succeed(this._gweatherReport(info, null, ''));
     }
 
     // libgweather's forecasts for exactly `place`, which GNOME Weather may not
@@ -574,12 +671,12 @@ export class WeatherWidget extends GlassCard {
         this._info = info;
         this._infoId = info.connect('updated', () => {
             if (!info.is_valid()) {
-                this._show('Weather is not available right now');
+                this._fail('Weather is not available right now');
                 return;
             }
-            this._show(this._gweatherReport(info, place.name, 'Weather data by MET Norway'));
+            this._succeed(this._gweatherReport(info, place.name, 'Weather data by MET Norway'));
         });
-        this._show('Loading…');
+        this._loading();
         this._every(() => info.update());
     }
 
@@ -627,7 +724,7 @@ export class WeatherWidget extends GlassCard {
                     temp: degrees(json.hourly.temperature_2m[i])
                 });
             }
-            this._show({
+            this._succeed({
                 place: place.name, temp: degrees(current.temperature_2m), summary, icon, hours,
                 range: `H ${degrees(json.daily.temperature_2m_max[0])}  L ${degrees(json.daily.temperature_2m_min[0])}`,
                 credit: 'Weather data by Open-Meteo.com',
@@ -637,12 +734,13 @@ export class WeatherWidget extends GlassCard {
             if (e instanceof GLib.Error && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
                 return;
             this.env.logger.log(`[Liquid Glass] Open-Meteo request failed: ${e}`);
-            this._show('Weather is not available right now');
+            this._fail('Weather is not available right now');
         }
     }
 
     destroy() {
         this._stopSources();
+        Gio.NetworkMonitor.get_default().disconnect(this._networkId);
         for (const id of this._weatherSettingsIds)
             this.env.settings.disconnect(id);
         this._weatherSettingsIds = [];
@@ -724,15 +822,15 @@ export class MediaWidget extends GlassCard {
         const button = (icon, method) => {
             const b = new St.Button({
                 style_class: 'lg-control', can_focus: true,
-                child: new St.Icon({ icon_name: icon, icon_size: 20 })
+                child: new St.Icon({ gicon: ownIcon(env.path, icon), icon_size: 20 })
             });
             b.connect('clicked', () => this._call(method));
             controls.add_child(b);
             return b;
         };
-        button('media-skip-backward-symbolic', 'Previous');
-        this._playButton = button('media-playback-start-symbolic', 'PlayPause');
-        button('media-skip-forward-symbolic', 'Next');
+        button('media-previous', 'Previous');
+        this._playButton = button('media-play', 'PlayPause');
+        button('media-next', 'Next');
         this.box.add_child(row);
         this.box.add_child(controls);
         this._ownerChangedId = Gio.DBus.session.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus', null, Gio.DBusSignalFlags.NONE, (_c, _s, _p, _i, _sig, params) => {
@@ -826,7 +924,7 @@ export class MediaWidget extends GlassCard {
         const art = metadata['mpris:artUrl'] ?? '';
         this._art.gicon = art ? new Gio.FileIcon({ file: Gio.File.new_for_uri(art) }) : null;
         const playing = this._property(player, 'PlaybackStatus') === 'Playing';
-        this._playButton.child.icon_name = playing ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic';
+        this._playButton.child.gicon = ownIcon(this.env.path, playing ? 'media-pause' : 'media-play');
         this._listen(playing);
         this.contentChanged();
     }

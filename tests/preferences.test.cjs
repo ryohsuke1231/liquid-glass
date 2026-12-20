@@ -400,16 +400,16 @@ test('the desktop page keeps the clock switch, time format, date and wallpaper d
   const f = fixture({'preferences-advanced': true});
   const desktop = f.window.children.find(page => page.title === 'Desktop');
   const clock = desktop.children.find(group => group.title === 'Glass clock');
-  assert.deepEqual(clock.children.map(row => row.title), ['Show the clock', 'Time format', 'Show the date',
+  assert.deepEqual(clock.children.map(row => row.title), ['Show the clock', 'Time format', 'Show the date', 'Date as glass',
     'Stand behind the wallpaper', 'Models', 'Analyse new wallpapers automatically', 'This wallpaper']);
   const selector = f.row('Surface');
   selector.selected = selector.model.indexOf('Desktop clock');
   const group = f.window.children[0].children.find(group => group.title === 'Desktop clock');
   const titles = group.children.map(row => row.title);
   for (const title of ['Blur', 'Tint strength', 'Tint', 'Brightness', 'Contrast', 'Saturation', 'Place', 'Size', 'Width', 'Height',
-    'Taller digits', 'Font', 'Weight'])
+    'Font', 'Weight'])
     assert.ok(titles.includes(title), title);
-  for (const title of ['Corners', 'Outline']) assert.ok(!titles.includes(title), title);
+  for (const title of ['Corners', 'Outline', 'Taller digits']) assert.ok(!titles.includes(title), title);
   group.children.find(row => row.title === 'Saturation').value = 1.5;
   assert.deepEqual(f.writes.at(-1), {'glass-clock-saturation': 1.5});
 });

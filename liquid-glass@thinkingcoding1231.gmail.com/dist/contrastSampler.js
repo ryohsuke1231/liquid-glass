@@ -339,6 +339,39 @@ export function backdropLuminance(actor, root = null) {
     return null;
 }
 
+/**
+ * The translucent theme backgrounds the glass shows through under `actor`, or null when there are none or an opaque
+ * one covers the glass (backdropLuminance()'s case). Themes such as WhiteSur give the quick settings toggles a pale
+ * pill, which the glass behind them says nothing about. Reads theme nodes: for a style change, not every round.
+ */
+export function translucentBackgrounds(actor, root = null) {
+    const layers = [];
+    let node = actor;
+    for (let depth = 0; node && depth < BACKDROP_SEARCH_DEPTH; depth++) {
+        const color = node.get_theme_node?.().get_background_color();
+        if (color && color.alpha >= BACKDROP_COVERS_GLASS_ALPHA)
+            return null;
+        if (color && color.alpha > 0)
+            layers.push({ luminance: _luminanceFromRgb(color.red, color.green, color.blue), alpha: color.alpha / 255 });
+        if (root && node === root)
+            break;
+        node = node.get_parent();
+    }
+    return layers.length > 0 ? layers : null;
+}
+
+// `layers` over the glass's `luminance`, blended in sRGB-encoded values as the GPU blends them.
+export function luminanceThrough(layers, luminance) {
+    const encode = (l) => {
+        const n = _clamp(l, 0, 1);
+        return n <= 0.0031308 ? n * 12.92 : 1.055 * Math.pow(n, 1 / 2.4) - 0.055;
+    };
+    let encoded = encode(luminance);
+    for (let i = layers.length - 1; i >= 0; i--)
+        encoded = layers[i].alpha * encode(layers[i].luminance) + (1 - layers[i].alpha) * encoded;
+    return _srgbToLinear(encoded * 255);
+}
+
 function _visibleTargets(actors) {
     const targets = [];
     const rects = [];
@@ -412,6 +445,8 @@ export class StageContrastSampler {
     _lastRawLuma = null;
     _lastRect = null;
     _lastDecided = null;
+    // The glass's luminance the last merged decision measured, for text on a translucent background of its own.
+    lastMeasured = null;
     // The caller's paint counter after the last capture, and the rects and
     // configuration it measured; see chooseColorsForActors().
     _unchangedSignature = null;
@@ -617,6 +652,13 @@ export class StageContrastSampler {
         return this.decideTextColor(backdrop.luminance, { ...config, samplePerElement: true });
     }
 
+    // The color for text on `layers` over the glass as last measured, decided on its own; null before a measurement.
+    colorThrough(layers, config) {
+        if (this.lastMeasured === null)
+            return null;
+        return this.decideTextColor(luminanceThrough(layers, this.lastMeasured), { ...config, samplePerElement: true });
+    }
+
     /**
      * @param paintSignature Optional counter that advances whenever the glass
      *   under the text is painted. Anything that changes under the text
@@ -703,6 +745,7 @@ export class StageContrastSampler {
             this.invalidate();
             return result;
         }
+        this.lastMeasured = luma;
         const inHold = this._lastIsBright !== null && this._inSettleHold();
         const color = this.decideTextColor(luma, config);
         const converged = this._lastLuma !== null && Math.abs(this._lastLuma - _clamp(luma, 0, 1)) < 0.01;
@@ -757,6 +800,8 @@ export class AdaptiveTextColor {
     _pending = 0;
     // Each colored actor's own inline style, put back by clear().
     _styled = new Map();
+    // The color the text was last given.
+    _color = '';
 
     constructor(_roots, _glasses, _logger, _label, _options = {}) {
         this._roots = _roots;
@@ -796,6 +841,21 @@ export class AdaptiveTextColor {
         this._sampler.invalidate();
     }
 
+    // Gives text that came since the last measurement the color the rest was given, at once, rather than the
+    // theme's until the next measurement.
+    adopt() {
+        if (!this._timerId || !this._color || this._options.ownColor)
+            return;
+        const targets = [];
+        for (const root of this._roots())
+            collectText(root, targets);
+        const batch = GLib.get_monotonic_time();
+        for (const actor of targets) {
+            if (!this._styled.has(actor))
+                this._apply(actor, this._color, true, batch);
+        }
+    }
+
     // True while any of this surface's text actors are being recolored. Layouts
     // that derive geometry from those actors can hold their last stable bounds.
     isAnimating() {
@@ -825,8 +885,10 @@ export class AdaptiveTextColor {
         this._sampler.chooseColorsForActors(targets, this._config, null, () => glasses().reduce((sum, g) => sum + (g.paintCount ?? NaN), 0), glasses)
             .then(colors => {
             const batch = GLib.get_monotonic_time();
-            for (const [actor, color] of colors)
+            for (const [actor, color] of colors) {
                 this._apply(actor, color, skip, batch);
+                this._color = color;
+            }
         })
             .catch(e => this._logger.error(`[Liquid Glass] ${this._label} text color update failed: ${e}`))
             .finally(() => { this._inFlight = false; });
@@ -908,6 +970,7 @@ export class AdaptiveTextColor {
     /** Stops measuring and gives every actor its own style back. */
     clear() {
         this.stop();
+        this._color = '';
         for (const [actor, entry] of this._styled) {
             adaptiveColorTweener.cancel(actor);
             actor.disconnect(entry.destroyId);
