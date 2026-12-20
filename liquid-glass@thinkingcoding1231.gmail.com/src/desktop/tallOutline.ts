@@ -172,6 +172,8 @@ interface Work extends OutlineNode {
   // A point on a curve: the way into its stroke and the stroke's width there.
   inward?: Vec;
   stroke?: number;
+  // The corner across the ink that the point's ball touches: the ink narrows there to a neck, not a stroke.
+  neck?: Work;
 }
 
 // The pieces of `loops` sorted into square cells `cell` px wide, for how far a point is from the outline: the
@@ -340,6 +342,8 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
         const capped = !p.corner && !!stop && !!prev && stop.line && stop !== p && loop[(i + 1) % n] !== stop &&
           stopLen > 0.25 * pen && Math.abs((stop.x - prev.x) * dir[0] + (stop.y - prev.y) * dir[1]) > 0.8 * stopLen;
         p.short = capped || !p.corner && cutShort(2 * r, dir);
+        const touch = [stop, prev].find(q => q?.corner && Math.hypot(q.x - p.x - dir[0] * r, q.y - p.y - dir[1] * r) < r + 1);
+        if (!p.corner && touch) p.neck = touch as Work;
         if (!p.corner) {
           p.inward = dir;
           p.stroke = t;
@@ -436,15 +440,40 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
   }
 
   // A flat piece stays flat. With no flat stroke under or over it (the end of an upright one) it is taken
-  // as a pen wide, so that the ends of stems line up with the bars.
+  // as a pen wide, so that the ends of stems line up with the bars. A flat much shorter than a pen at the end of
+  // a pointed stroke (the beak of a 3), with both its sides running back into the ink, is not the end of an
+  // upright: it moves as its ends do, and a flat close beside it (the top of the notch under the beak) moves
+  // with it, so the notch keeps its depth.
   for (const loop of work) {
     const n = loop.length;
+    const flats = new Map<number, number>();
     loop.forEach((p, i) => {
       const a = loop[(i - 1 + n) % n];
       if (!isFlat(a, p)) return;
       const down: Vec = [0, inside((a.x + p.x) / 2, p.y + 0.8) ? 1 : -1];
-      const width = p.width ?? pen;
-      const dy = place(p.x, p.y, down, width)[1];
+      flats.set(i, place(p.x, p.y, down, p.width ?? pen)[1]);
+    });
+    const shift = new Map<number, number>();
+    for (const [i, dy] of flats) {
+      const p = loop[i], a = loop[(i - 1 + n) % n];
+      const down = inside((a.x + p.x) / 2, p.y + 0.8) ? 1 : -1;
+      if (p.width !== undefined || Math.hypot(p.x - a.x, p.y - a.y) >= 0.25 * pen ||
+        (loop[(i - 2 + n) % n].y - a.y) * down <= 0 || (loop[(i + 1) % n].y - p.y) * down <= 0) continue;
+      const by = (a.data[1] + p.data[1]) / 2 - dy;
+      shift.set(i, by);
+      for (const step of [-1, 1]) {
+        let run = 0;
+        for (let j = step < 0 ? i - 1 : i; run < SHORT * pen && Math.abs(j - i) < n; j += step) {
+          const q = loop[(j + n) % n], r = loop[(j + step + n) % n];
+          run += Math.hypot(r.x - q.x, r.y - q.y);
+          const end = (step < 0 ? j : j + 1) + n;
+          if (flats.has(end % n) && !shift.has(end % n)) shift.set(end % n, by);
+        }
+      }
+    }
+    for (const [i, flatDy] of flats) {
+      const p = loop[i], a = loop[(i - 1 + n) % n];
+      const dy = flatDy + (shift.get(i) ?? 0);
       for (const q of [a, p]) {
         q.data = [q.corner ? 0 : q.data[0], dy];
         q.conf = 1;
@@ -452,7 +481,7 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
         q.short = false;
       }
       p.move ??= () => [0, dy];
-    });
+    }
   }
   // The cut across the end of a stroke, where the straight piece was not measured as one edge of a stroke:
   // each end of the cut moves as the nearest moved straight piece beyond it does, so the cut stays with the
@@ -1042,6 +1071,19 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
     }
   });
 
+  // The corner across a neck moves with its own pieces, not as the other edge of a stroke through the point, so
+  // the point keeps at least the font's distance from where the corner ends up, moving only up or down as the
+  // rows do.
+  for (const p of work.flat()) {
+    const c = p.neck;
+    if (!c?.fixed || p.fixed) continue;
+    const far = Math.hypot(p.x - c.x, p.y - c.y);
+    const gx = p.x + p.data[0] - c.x - c.d[0], gy = p.y + p.data[1] - c.y - c.d[1];
+    if (Math.hypot(gx, gy) < far && Math.abs(gx) < far) {
+      p.data = [p.data[0], c.y + c.d[1] + Math.sign(p.y - c.y) * Math.sqrt(far * far - gx * gx) - p.y];
+    }
+  }
+
   // Between the points that hold, each run of the outline is smoothed: a point is pulled to its own measure
   // as far as that is trusted, and to its neighbours by how close they are.
   for (const loop of work) {
@@ -1094,6 +1136,40 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
         loop[i].d = [dx[j], dy[j]];
       });
     }
+  }
+
+  // A steep straight piece that slants off an upright edge widens the stroke into a join (inside the bowl of
+  // a 6 or a 9). It keeps its length from the join, as the join does, so the widening does not stretch down
+  // the stem with the rows; the upright edge runs on straight to it.
+  for (const loop of work) {
+    const n = loop.length;
+    // Whether the outline runs on upright from `from` going `dir`, turning only a little off the piece `into` it.
+    const upright = (from: number, dir: number, into: Vec) => {
+      const s = loop[from];
+      for (let k = 1; k < n; k++) {
+        const q = loop[(from + dir * k + n * k) % n];
+        const on: Vec = [q.x - s.x, q.y - s.y];
+        if (Math.hypot(...on) >= 0.5 * upPen) return Math.abs(on[0]) < 0.06 * Math.abs(on[1]) && turn(into, on) < 2 * CORNER;
+      }
+      return false;
+    };
+    const moved: [Work, Vec][] = [];
+    loop.forEach((p, i) => {
+      const a = loop[(i - 1 + n) % n];
+      const dx = p.x - a.x, dy = p.y - a.y;
+      if (!p.line || Math.abs(dy) < 3 * Math.abs(dx) || Math.abs(dx) < 0.1 * upPen) return;
+      const atA = upright((i - 1 + n) % n, -1, [-dx, -dy]), atP = upright(i, 1, [dx, dy]);
+      if (atA === atP) return;
+      // The other edge of the stroke stands upright, so the piece widens it (a slanted stroke has both edges slanted).
+      const len = Math.hypot(dx, dy), mx = (a.x + p.x) / 2, my = (a.y + p.y) / 2;
+      const into = inward(mx, my, [-dy / len, dx / len]), t = across(mx, my, into);
+      const far = distance(mx + into[0] * (t + 0.5), my + into[1] * (t + 0.5), 2).piece, from = far && start.get(far);
+      if (!far || !from || Math.abs(far.x - from.x) > 0.06 * Math.abs(far.y - from.y)) return;
+      const [s, c] = atP ? [p, a] : [a, p];
+      const to: Vec = [c.x + c.d[0] + s.x - c.x, c.y + c.d[1] + s.y - c.y];
+      if (Math.abs(to[1] - c.y - c.d[1]) < Math.abs(s.y + s.d[1] - c.y - c.d[1])) moved.push([s, [to[0] - s.x, to[1] - s.y]]);
+    });
+    for (const [s, d] of moved) s.d = d;
   }
   result = work.map(loop => loop.map(p => [p.x + p.d[0], p.y + p.d[1]] as Vec));
   return result.map(loop => loop.flat());
