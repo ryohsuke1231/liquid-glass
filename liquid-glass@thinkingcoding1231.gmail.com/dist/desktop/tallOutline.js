@@ -1171,6 +1171,55 @@ export function growOutline(loops, alpha, w, h, pens, rows) {
             });
         }
     }
+    // A curve that runs from a corner up to the top of a counter (or down to its bottom) within a pen, like the
+    // shoulder in a 6, keeps the font's round shape: each point lies between the corner and the top as far, in
+    // proportion, as in the font. Otherwise the step between the corner, placed with the rows, and the top, held by
+    // the stroke, bends the shoulder in.
+    for (const loop of work) {
+        const n = loop.length;
+        const at = (k) => loop[((k % n) + n) % n];
+        const gx = (p) => p.x + p.d[0], gy = (p) => p.y + p.d[1];
+        loop.forEach((corner, i) => {
+            if (!corner.corner)
+                return;
+            for (const dir of [-1, 1]) {
+                // Points held with the corner belong to it.
+                let from = 0;
+                while (from < n / 4 && at(i + dir * (from + 1)).fixed && !at(i + dir * (from + 1)).corner)
+                    from++;
+                const c = at(i + dir * from);
+                // The curve on to where it turns back, as placed.
+                const run = [];
+                let way = 0, arc = 0, turned = false;
+                for (let k = from + 1; k < n / 4 && !turned; k++) {
+                    const q = at(i + dir * k), last = run[run.length - 1] ?? c;
+                    arc += Math.hypot(q.x - last.x, q.y - last.y);
+                    if (q.corner || q.fixed || arc > pen)
+                        break;
+                    way ||= Math.sign(gy(q) - gy(last));
+                    turned = (gy(q) - gy(last)) * way < 0;
+                    if (!turned)
+                        run.push(q);
+                }
+                const top = run[run.length - 1];
+                if (!turned || run.length < 3)
+                    continue;
+                // The font's curve from the corner to its own top, laid across from the corner to where the top now is.
+                const peak = run.reduce((m, p) => (p.y - m.y) * way > 0 ? p : m, run[0]);
+                const font = [c, ...run.slice(0, run.indexOf(peak) + 1)];
+                const rise = peak.y - c.y, drop = gy(c) - gy(top), wide = gx(top) - gx(c);
+                if (rise * way <= 0 || drop / -rise <= 1 || Math.abs(wide) < 1 || Math.abs(peak.x - c.x) < 1)
+                    continue;
+                for (const p of run.slice(0, -1)) {
+                    const x = c.x + Math.min(Math.max((gx(p) - gx(c)) / wide, 0), 1) * (peak.x - c.x);
+                    const k = font.findIndex((b, m) => m > 0 && (x - font[m - 1].x) * (x - b.x) <= 0 && font[m - 1].x !== b.x);
+                    const a = font[k - 1], b = font[k];
+                    const y = k > 0 ? a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x) : peak.y;
+                    p.d = [p.d[0], gy(top) + (peak.y - y) / rise * drop - p.y];
+                }
+            }
+        });
+    }
     // A steep straight piece that slants off an upright edge widens the stroke into a join (inside the bowl of
     // a 6 or a 9). It keeps its length from the join, as the join does, so the widening does not stretch down
     // the stem with the rows; the upright edge runs on straight to it.
