@@ -1745,7 +1745,7 @@ export class GlyphFields {
     let rows: RowMap;
     if (tall.even) {
       const k = (tallY(tall, baseline) - top - pen) / (last - first);
-      rows = { at: y => first + (y - first) * k, slope: () => k };
+      rows = { at: y => first + (y - first) * k, slope: () => k, affine: true };
     } else {
       const topRow = Math.round(top - y0);
       const shares = rowShares(alpha, width, topRow, Math.min(Math.round(baseline - y0), height - 1));
@@ -1754,6 +1754,7 @@ export class GlyphFields {
       rows = {
         at: y => lands[row(y)] + (lands[row(y) + 1] - lands[row(y)]) * (y - row(y)),
         slope: y => lands[row(y) + 1] - lands[row(y)],
+        affine: false,
       };
     }
     const grown = growOutline(loops, alpha, width, height, pens, rows);

@@ -19,6 +19,8 @@ export interface OutlineNode {
 export interface RowMap {
   at(y: number): number;
   slope(y: number): number;
+  // The rows grow by one factor everywhere, as when the glyph is drawn evenly taller.
+  affine?: boolean;
 }
 
 // Px between the points a curve is drawn with.
@@ -378,7 +380,14 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
         // Ink beyond an end along the piece means it is a side of a stroke whose ball was pinched by a
         // nearby end, not the cut across the end of the stroke.
         const ex = (p.x - a.x) / len, ey = (p.y - a.y) / len, step = Math.max(1.5, 0.04 * pen);
-        if (!wedgeCut && !inside(a.x - ex * step, a.y - ey * step) && !inside(p.x + ex * step, p.y + ey * step)) return;
+        // A side between two short pieces (a corner chamfer) has ink turning away beyond its ends, so it
+        // is a side of a stroke, not the cut across an end.
+        const sideLen = (k: number) => {
+          const u = loop[(k + n) % n], v = loop[(k - 1 + n) % n];
+          return u.line ? Math.hypot(u.x - v.x, u.y - v.y) : Infinity;
+        };
+        const chamfered = sideLen(i - 1) < SHORT * pen || sideLen(i + 1) < SHORT * pen;
+        if (!wedgeCut && !chamfered && !inside(a.x - ex * step, a.y - ey * step) && !inside(p.x + ex * step, p.y + ey * step)) return;
       }
       // A ball stopped by the piece next to an end of this one is cut short by the end, not by the far side
       // of the stroke: the stroke is as wide as the ink reaches across from the piece.
@@ -494,7 +503,7 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
       const piece = loop[((dir < 0 ? j : j + 1) % n + n) % n], prev = start.get(piece)!;
       if (piece.flat && piece.line && Math.abs(piece.y - prev.y) < 1e-6) return { flat: piece, cut };
       const len = Math.hypot(piece.x - prev.x, piece.y - prev.y);
-      if (!cut && piece.line && !piece.across && piece.corner && prev.corner && len < 2 * pen) {
+      if (!cut && piece.line && piece.corner && prev.corner && len < 2 * pen) {
         cut = true;
         continue;
       }
@@ -519,8 +528,10 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
       [c0, u] = axis(stroke.pieces[0]);
     }
     const k0 = rows.slope(c0[1]);
+    // A slanted pair keeps one slope over its length, so both edges stay parallel where rows tighten or stretch.
+    const slant = pair && Math.abs(u[0]) > 0.2;
     // The stroke's middle line as the rows move it, and where along it each anchored corner wants it.
-    const moved = (c: Vec): Vec => [c[0], rows.at(c[1])];
+    const moved = (c: Vec): Vec => slant ? [c[0], rows.at(c0[1]) + (c[1] - c0[1]) * k0] : [c[0], rows.at(c[1])];
     const anchors: [number, Vec][] = [];
     let lo = Infinity, hi = -Infinity;
     for (const piece of stroke.pieces) {
@@ -534,7 +545,8 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
         hi = Math.max(hi, s);
         if (!e.corner) continue;
         // An inside corner on the bar itself, or the corner at the far end of the cut across the bar's end.
-        const found = flatBeyond(loop, loop.indexOf(e), dir < 0 ? -1 : 1);
+        const at = loop.indexOf(e);
+        const found = flatBeyond(loop, at, dir < 0 ? -1 : 1) ?? flatBeyond(loop, at, dir < 0 ? 1 : -1);
         if (!found || !found.cut && inkAround(e.x, e.y) < 0.55) continue;
         const target: Vec = [e.x, e.y + found.flat.data[1]];
         const def = piece.move!(e);
@@ -701,6 +713,8 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
         const a = loop[(i - 1 + n) % n];
         if (!isShort(i) || tied.has(p) === tied.has(a)) return;
         const [from, to] = tied.has(p) ? [p, a] : [a, p];
+        // A curve point at the join keeps its own place; only the straight run follows the flat piece.
+        if (!to.line && !to.corner) return;
         to.data = [...from.data];
         to.conf = 1;
         to.fixed = true;
@@ -711,6 +725,7 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
     loop.forEach((p, i) => {
       const a = loop[(i - 1 + n) % n];
       if (!isShort(i) || tied.has(p) || tied.has(a) || !(p.fixed || a.fixed)) return;
+      if (!a.line && !a.corner) return;
       const f = !a.fixed || p.fixed && p.conf > a.conf ? p : a;
       for (const q of [p, a]) {
         q.data = [...f.data];
@@ -730,16 +745,16 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
     const n = loop.length;
     const at = (i: number) => (i % n + n) % n;
     const len = (i: number) => Math.hypot(loop[at(i)].x - loop[at(i - 1)].x, loop[at(i)].y - loop[at(i - 1)].y);
-    const isShort = (i: number) => loop[at(i)].line && len(i) < SHORT * pen;
-    interface Side { p: Vec, d: Vec, straight: boolean, dir: number, near: number, far: number }
+    const isShort = (i: number) => loop[at(i)].line && len(i) < SHORT * pen && !isFlat(loop[at(i - 1)], loop[at(i)]);
+    interface Side { p: Vec, d: Vec, straight: boolean, dir: number, near: number, far: number, orig: [Vec, Vec] | null }
     const side = (i: number, dir: number): Side | null => {
       const piece = dir < 0 ? at(i) : at(i + 1);
-      if (loop[piece].line && len(piece) >= SHORT * pen) {
+      if (loop[piece].line && (len(piece) >= SHORT * pen || isFlat(loop[at(piece - 1)], loop[piece]))) {
         const move = loop[piece].move ?? ((q: Work) => q.d);
         const q0 = loop[at(piece - 1)], q1 = loop[piece];
         const m0 = move(q0), m1 = move(q1);
         return { p: [q0.x + m0[0], q0.y + m0[1]], d: [q1.x + m1[0] - q0.x - m0[0], q1.y + m1[1] - q0.y - m0[1]],
-          straight: true, dir, near: -1, far: -1 };
+          straight: true, dir, near: -1, far: -1, orig: [[q0.x, q0.y], [q1.x, q1.y]] };
       }
       if (loop[piece].line) return null;
       let j = i, run = 0;
@@ -753,7 +768,7 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
       // Along the moved curve itself, not through the corner's own near guess, which can sit off it.
       const near = at(i + dir), far = at(j);
       const q0 = result[li][near], q1 = result[li][far === near ? at(i) : far];
-      return { p: q0, d: [q1[0] - q0[0], q1[1] - q0[1]], straight: false, dir, near, far };
+      return { p: q0, d: [q1[0] - q0[0], q1[1] - q0[1]], straight: false, dir, near, far, orig: null };
     };
     for (let i = 0; i < n; i++) {
       if (isShort(i) || !(loop[i].corner || isShort(i + 1))) continue;
@@ -795,7 +810,7 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
       let fold: number[] = [];
       const lin = s1.straight !== s2.straight ? (s1.straight ? s1 : s2) : null;
       const cur = lin ? (lin === s1 ? s2 : s1) : null;
-      if (lin && cur) {
+      if (lin && cur && rows.affine !== false) {
         const base = cur.dir < 0 ? i : last;
         const sgn = (v: Vec) => lin.d[0] * (v[1] - lin.p[1]) - lin.d[1] * (v[0] - lin.p[0]);
         const near = result[li][at(base + cur.dir)];
@@ -836,6 +851,17 @@ export function growOutline(loops: OutlineNode[][], alpha: Uint8Array, w: number
         if (loop[at(k)].corner) {
           anchor = loop[at(k)];
           break;
+        }
+      }
+      // The corner the run rounds is where the two original sides meet; the run is kept around it.
+      if (s1.straight && s2.straight && s1.orig && s2.orig) {
+        const [a0, a1] = s1.orig, [b0, b1] = s2.orig;
+        const ax = a1[0] - a0[0], ay = a1[1] - a0[1], bx = b1[0] - b0[0], by = b1[1] - b0[1];
+        const cr = ax * by - ay * bx;
+        if (Math.abs(cr) > 1e-9) {
+          const t = ((b0[0] - a0[0]) * by - (b0[1] - a0[1]) * bx) / cr;
+          const ox = a0[0] + ax * t, oy = a0[1] + ay * t;
+          anchor = { ...anchor, x: ox, y: oy };
         }
       }
       // A tucked curve has swallowed the rounding at the corner, so the whole corner run folds onto the crossing.
