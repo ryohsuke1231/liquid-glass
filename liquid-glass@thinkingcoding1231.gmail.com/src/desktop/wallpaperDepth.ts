@@ -14,6 +14,8 @@ const SETTLE_MS = 3000;
 // The shell fades to a new wallpaper for about this long; its map is shown after that.
 const FADE_MS = 1000;
 const STYLES: PictureStyle[] = ['zoom', 'scaled', 'stretched', 'centered', 'spanned'];
+// Part of each map's cache key: raised when the worker makes different maps of the same picture, so old ones go unused.
+const MAP_VERSION = 2;
 
 /** The depth map of the wallpaper shown on the primary monitor. */
 export interface WallpaperMap {
@@ -128,7 +130,7 @@ export class WallpaperDepth {
           }
         });
       });
-      const key = [target.file, info.get_size(), info.get_attribute_uint64('time::modified'), target.style, target.width, target.height].join('|');
+      const key = [MAP_VERSION, target.file, info.get_size(), info.get_attribute_uint64('time::modified'), target.style, target.width, target.height].join('|');
       cache = GLib.build_filenamev([depthCacheDir(), GLib.compute_checksum_for_string(GLib.ChecksumType.SHA1, key, -1)!]);
     } catch (e) {
       if (isCancelled(e)) return;
