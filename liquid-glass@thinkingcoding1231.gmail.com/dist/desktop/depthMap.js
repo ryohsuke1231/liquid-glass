@@ -150,8 +150,11 @@ export function packDepthMap(depth, subject, w, h) {
 const SUBJECT_LEVEL = 128;
 // The subject model found something when what it marked is this much of the picture,
 const SUBJECT_AREA = [0.01, 0.55];
-// and when at least this much of what it marked at all is marked firmly.
+// and when at least this much of what it marked at all is marked firmly,
 const SUBJECT_FIRM = 0.6;
+// and when what it marked is nearer than this share of the picture by more than EDGE_STEP: a moon in the sky is
+// salient, but as far as the sky round it.
+const SUBJECT_FAR = 0.1;
 // The clock hides behind the subject when it covers this much of the clock.
 const SUBJECT_COVER = [0.03, 0.65];
 // The part of the clock in front of the nearer side has to be this much of it,
@@ -177,18 +180,25 @@ const HIDDEN_SHARE = 0.85;
 
 /** Whether the map's subject plane holds a subject, rather than the model's guesses at a picture without one. */
 export function hasSubject(map) {
-    let marked = 0, firm = 0, any = 0;
+    let firm = 0, any = 0;
     const p = map.pixels;
-    for (let i = 1; i < p.length; i += 16) {
-        if (p[i] > SUBJECT_LEVEL)
-            marked++;
-        if (p[i] > 25)
+    const all = [], marked = [];
+    for (let i = 0; i < p.length; i += 16) {
+        all.push(p[i]);
+        if (p[i + 1] > SUBJECT_LEVEL)
+            marked.push(p[i]);
+        if (p[i + 1] > 25)
             any++;
-        if (p[i] > 200)
+        if (p[i + 1] > 200)
             firm++;
     }
-    const share = marked / (p.length / 16);
-    return share >= SUBJECT_AREA[0] && share <= SUBJECT_AREA[1] && firm >= any * SUBJECT_FIRM;
+    const share = marked.length / all.length;
+    if (share < SUBJECT_AREA[0] || share > SUBJECT_AREA[1] || firm < any * SUBJECT_FIRM)
+        return false;
+    const byDepth = (a, b) => a - b;
+    all.sort(byDepth);
+    marked.sort(byDepth);
+    return marked[marked.length >> 1] > all[Math.floor(SUBJECT_FAR * (all.length - 1))] + EDGE_STEP;
 }
 
 function sample(map, rect) {
