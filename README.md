@@ -123,7 +123,9 @@ A significant part of this codebase was written with the help of AI coding assis
 
 ## Roadmap
 
-### Done
+<details>
+<summary>Done</summary>
+
 - [x] Perfect the WebGL/Three.js Prototype
 - [x] Port GLSL shaders to GNOME Shell
 - [x] Apply Liquid Glass to Top Panel Menus
@@ -171,6 +173,8 @@ A significant part of this codebase was written with the help of AI coding assis
 - [x] Choose which icons the quick settings button shows
 - [x] The dock's app names grow out of its glass, and window previews on hover
 - [x] Experimental: the glass follows the sky (sun-lit edge, sky-colored tint, clouds, a drop-shaped lens in rain, frost in snow), and an inward lens
+
+</details>
 
 ### Next
 - [ ] Publish to extensions.gnome.org
