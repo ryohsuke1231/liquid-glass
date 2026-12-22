@@ -56,8 +56,11 @@ function monitorView(file: string, style: PictureStyle, width: number, height: n
   const [x, y, w, h] = pictureRect(style, picture.width, picture.height, width, height).map(v => v * k);
   const x0 = Math.max(Math.floor(x), 0), y0 = Math.max(Math.floor(y), 0);
   const x1 = Math.min(Math.ceil(x + w), mw), y1 = Math.min(Math.ceil(y + h), mh);
-  if (x1 > x0 && y1 > y0)
-    picture.scale(view, x0, y0, x1 - x0, y1 - y0, x, y, w / picture.width, h / picture.height, GdkPixbuf.InterpType.BILINEAR);
+  // Composited rather than scaled: scale() refuses a picture with an alpha channel on this view without one.
+  if (x1 > x0 && y1 > y0) {
+    picture.composite(view, x0, y0, x1 - x0, y1 - y0, x, y, w / picture.width, h / picture.height,
+      GdkPixbuf.InterpType.BILINEAR, 255);
+  }
   return view;
 }
 
