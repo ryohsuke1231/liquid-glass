@@ -57,13 +57,25 @@ test('a clock across a ridge hides behind it, one on a slope or in the open sky 
 
 test('a firm subject is taken where it covers a part of the clock, a faint guess is not a subject', () => {
   const disc = (x, y) => Math.hypot(x - 640, y - 400) < 150 ? 1 : 0;
-  const firm = mapOf(1280, 720, () => 0.5, disc);
+  const firm = mapOf(1280, 720, (x, y) => 0.3 + 0.3 * disc(x, y), disc);
   assert.equal(depth.hasSubject(firm), true);
-  assert.deepEqual(depth.chooseOcclusion(firm, [400, 200, 480, 200], true), { threshold: 2, subject: true });
+  const behind = depth.chooseOcclusion(firm, [400, 200, 480, 200], true);
+  assert.equal(behind.subject, true);
+  assert.ok(behind.threshold > 0.45, `only the subject hides the clock: ${behind.threshold}`);
   assert.equal(depth.chooseOcclusion(firm, [0, 0, 300, 150], true).subject, false, 'away from the subject');
   assert.deepEqual(depth.chooseOcclusion(firm, [560, 340, 160, 120], true), depth.NO_OCCLUSION, 'the subject would hide all of it');
-  const faint = mapOf(1280, 720, () => 0.5, (x, y) => disc(x, y) * 0.3);
+  const faint = mapOf(1280, 720, (x, y) => 0.3 + 0.3 * disc(x, y), (x, y) => disc(x, y) * 0.3);
   assert.equal(depth.hasSubject(faint), false);
+});
+
+test('a subject as far as the sky round it is no subject, so the clock hides behind the ridge below it', () => {
+  // A large moon in the sky above a hill; the subject model marked the moon.
+  const moon = (x, y) => Math.hypot(x - 640, y - 120) < 260 ? 1 : 0;
+  const hill = mapOf(1280, 720, (x, y) => y < 420 ? 0 : 0.4 + (y - 420) / 1000, moon);
+  assert.equal(depth.hasSubject(hill), false);
+  const occlusion = depth.chooseOcclusion(hill, [300, 150, 680, 450], false);
+  assert.equal(occlusion.subject, false);
+  assert.ok(occlusion.threshold > 0.01 && occlusion.threshold < 0.4, String(occlusion.threshold));
 });
 
 test('a clock behind a subject is also behind the ground the subject stands on, but is not cut by a plain slope', () => {
