@@ -39,7 +39,8 @@
 //              settle, the stage idle once a menu has opened; wsmove, a
 //              window moved to another workspace by keyboard and in the overview; bmsparts, Blur my Shell's blur
 //              turned on part by part (LG_DRV_BMS_PARTS, LG_DRV_BMS_TOPBAR for the top bar glass first;
-//              LG_DRV_TRACE_STYLE logs the top bar's inline styles here and in bms); dockdrag, the first favorite dragged past the second
+//              LG_DRV_TRACE_STYLE logs the top bar's inline styles here and in bms); bmsreenable, Liquid Glass
+//              turned on while Blur my Shell runs (see _bmsReenable()); dockdrag, the first favorite dragged past the second
 //              with the glass on, with each part that draws on the dock's icons, and off (LG_FAVORITES with three
 //              apps); resume, the screens blanked and the monitors configured
 //              again five times, as on resume, with the paint time and the glasses compared;
@@ -3529,6 +3530,44 @@ export default class LgDriver extends Extension {
     this._dockBarButtons = before;
   }
 
+  // Liquid Glass turned on in a session where Blur my Shell already blurs, with each top bar style of
+  // $LG_DRV_BMS_TOPBAR (default: all), then the menus and the overview, which resets the panel's inline style. A hang
+  // leaves the log at "turning on". The last second counts what the shell still does once all is quiet.
+  async _bmsReenable(settings) {
+    let writes = 0;
+    const id = Main.panel.connect('notify::style', () => writes++);
+    for (const style of (GLib.getenv('LG_DRV_BMS_TOPBAR') ?? 'off,pill,islands,center').split(',')) {
+      // The shell disables it later than this call returns; the style must not reach it before that.
+      Main.extensionManager.disableExtension(LG_UUID);
+      for (let i = 0; i < 40 && lg(); i++)
+        await sleep(100);
+      await sleep(500);
+      settings.set_string('top-bar-style', style);
+      log(`bmsreenable: turning on with top bar ${style}, Blur my Shell ${global.blur_my_shell ? 'running' : 'not running'}`);
+      Main.extensionManager.enableExtension(LG_UUID);
+      await sleep(1500);
+      for (const name of ['quickSettings', 'dateMenu']) {
+        const menu = Main.panel.statusArea[name].menu;
+        menu.open(true);
+        await sleep(700);
+        menu.close(true);
+        await sleep(500);
+      }
+      Main.overview.show();
+      await sleep(1000);
+      Main.overview.hide();
+      await sleep(1500);
+      const before = writes;
+      await sleep(1000);
+      const late = writes - before;
+      const radii = (Main.panel.get_style() ?? '').split('border-radius').length - 1;
+      const ok = !!lg() && late === 0 && radii <= 1;
+      log(`bmsreenable: top bar ${style} running=${!!lg()} style writes=${writes} in the last second=${late} ` +
+        `style=${JSON.stringify(Main.panel.get_style())} ${ok ? 'OK' : 'NG'}`);
+    }
+    Main.panel.disconnect(id);
+  }
+
   // The menu of GNOME's Places Status Indicator (run-glass.sh with LG_EXTRA_EXTENSIONS set to the path of a
   // places-menu@gnome-shell-extensions.gcampax.github.com folder): it is found among the extra top bar menus and
   // opens with glass.
@@ -5009,6 +5048,8 @@ export default class LgDriver extends Extension {
         log(`bmsparts: ${p} on, frames so far ${this._frames}`);
       }
     }
+    if (parts.includes('bmsreenable'))
+      await this._bmsReenable(settings);
     if (parts.includes('places'))
       await this._places(m);
     if (parts.includes('wsmove'))

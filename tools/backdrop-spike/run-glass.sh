@@ -16,7 +16,7 @@
 #                        folder named after its UUID, space separated
 #   LG_FAVORITES      the dock's favorite-apps, a GVariant list (e.g. "['kitty.desktop']")
 #   LG_BENCH=1        also enable tools/perf/lg-bench@liquid-glass.test
-#   LG_SHELL_TIMEOUT  seconds before the shell is killed (default: 180)
+#   LG_SHELL_TIMEOUT  seconds before the shell is ended (default: 180), and killed 5 s later if it hangs
 #   LG_DCONF_LOAD     a `dconf dump /org/gnome/shell/extensions/liquid-glass/` file to load into the session's settings
 #   LG_X11=1          run an X11 session on Xvfb instead (GNOME 48 and older)
 #   LG_NESTED=1       run as a window on the desktop's X display (--nested, GNOME 48 and
@@ -123,9 +123,9 @@ dbus-run-session -- bash -c "
   gsettings --schemadir '$dtd_schemas' set org.gnome.shell.extensions.dash-to-dock intellihide false
   gsettings --schemadir '$dtd_schemas' set org.gnome.shell.extensions.dash-to-dock dock-position 'BOTTOM'$dtd_extra
   if [ \"$shell_args\" = --x11 ]; then
-    exec timeout ${LG_SHELL_TIMEOUT:-180} gnome-shell --x11
+    exec timeout -k 5 ${LG_SHELL_TIMEOUT:-180} gnome-shell --x11
   fi
-  exec timeout ${LG_SHELL_TIMEOUT:-180} gnome-shell $shell_args$monitor_args --wayland-display '$socket'
+  exec timeout -k 5 ${LG_SHELL_TIMEOUT:-180} gnome-shell $shell_args$monitor_args --wayland-display '$socket'
 " >"$out/shell.log" 2>&1 || true
 [ -n "$xvfb" ] && kill "$xvfb" 2>/dev/null
 # The session's document portal mounts itself there.
