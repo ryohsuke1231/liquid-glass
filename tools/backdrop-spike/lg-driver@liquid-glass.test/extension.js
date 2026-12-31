@@ -40,7 +40,8 @@
 //              window moved to another workspace by keyboard and in the overview; bmsparts, Blur my Shell's blur
 //              turned on part by part (LG_DRV_BMS_PARTS, LG_DRV_BMS_TOPBAR for the top bar glass first;
 //              LG_DRV_TRACE_STYLE logs the top bar's inline styles here and in bms); bmsreenable, Liquid Glass
-//              turned on while Blur my Shell runs (see _bmsReenable()); dockdrag, the first favorite dragged past the second
+//              turned on while Blur my Shell runs (see _bmsReenable()); maximized, a window that opens maximized with
+//              the glass on maximized windows off (see _maximizedOpen()); dockdrag, the first favorite dragged past the second
 //              with the glass on, with each part that draws on the dock's icons, and off (LG_FAVORITES with three
 //              apps); resume, the screens blanked and the monitors configured
 //              again five times, as on resume, with the paint time and the glasses compared;
@@ -3913,6 +3914,45 @@ export default class LgDriver extends Extension {
     await sleep(1000);
   }
 
+  // A window that opens maximized is opaque and without glass from the start, and
+  // gets both once it is restored. Then the same with the extension's setting on.
+  async _maximizedOpen(settings, m) {
+    settings.set_boolean('enable-application-glass', true);
+    settings.set_boolean('application-glass-all-windows', true);
+    settings.set_double('application-content-opacity', 0.7);
+    for (const glassOn of [false, true]) {
+      settings.set_boolean('application-glass-on-maximized', glassOn);
+      await sleep(500);
+      const app = await this._spawn(['env', 'LG_TICKER_MAXIMIZED=1', 'gjs', '-m', `${this.path}/ticker-app.js`], 'lgdrv-ticker');
+      if (!app) {
+        log('maximized: no window NG');
+        return;
+      }
+      await sleep(1500);
+      const check = (step, wantMaximized, wantGlass) => {
+        const glass = this._windowGlass(app.actor);
+        const surface = app.actor.get_children().find(c => c !== glass);
+        const maximized = app.win.maximized_horizontally && app.win.maximized_vertically;
+        const ok = maximized === wantMaximized && !!glass && glass.visible === wantGlass &&
+          surface.opacity === (wantGlass ? Math.round(0.7 * 255) : 255);
+        log(`maximized setting=${glassOn} ${step}: maximized=${maximized} glass=${glass?.visible} ` +
+          `opacity=${surface.opacity} ${ok ? 'OK' : 'NG'}`);
+      };
+      check('opened', true, glassOn);
+      await shot(`maximized-${glassOn ? 'on' : 'off'}-opened`, [m.x, m.y, m.width, m.height]);
+      if (SHELL_MAJOR >= 49) app.win.unmaximize();
+      else app.win.unmaximize(Meta.MaximizeFlags.BOTH);
+      await sleep(1000);
+      check('restored', false, true);
+      if (SHELL_MAJOR >= 49) app.win.maximize();
+      else app.win.maximize(Meta.MaximizeFlags.BOTH);
+      await sleep(1000);
+      check('maximized again', true, glassOn);
+      app.win.delete(global.get_current_time());
+      await sleep(1000);
+    }
+  }
+
   async _featuresScenario() {
     const parts = (GLib.getenv('LG_DRV_FEATURES') ?? 'morph,topbar,widgets,clock,launcher').split(',');
     const settings = this._lgSettings();
@@ -5048,6 +5088,8 @@ export default class LgDriver extends Extension {
         log(`bmsparts: ${p} on, frames so far ${this._frames}`);
       }
     }
+    if (parts.includes('maximized'))
+      await this._maximizedOpen(settings, m);
     if (parts.includes('bmsreenable'))
       await this._bmsReenable(settings);
     if (parts.includes('places'))

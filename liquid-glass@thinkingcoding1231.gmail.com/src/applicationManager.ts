@@ -69,7 +69,6 @@ interface WindowState {
   // Inputs of the last geometry sync, compared exactly each frame.
   geomSig?: Float64Array;
 
-  // Whether the window is maximized.
   maximized: boolean;
 }
 
@@ -173,7 +172,7 @@ export class ApplicationManager {
     connectSetting('application-corner-on-maximized', () => { this._cornerOnMaximized = this._settings.get_boolean('application-corner-on-maximized'); this._updateMaximized() });
     connectSetting('application-glass-on-maximized', () => { this._glassOnMaximized = this._settings.get_boolean('application-glass-on-maximized'); this._updateMaximized() });
     this._cornerOnMaximized = this._settings.get_boolean('application-corner-on-maximized');
-    this._glassOnMaximized = this._settings.get_boolean('application-glass-on-maximized')
+    this._glassOnMaximized = this._settings.get_boolean('application-glass-on-maximized');
 
     // The shadow renders into the margin, so these resize the glass.
     connectSetting('shadow-radius', () => this._updateGlassMargin());
@@ -185,10 +184,25 @@ export class ApplicationManager {
   }
 
   _updateWindowOpacities() {
-    for (const state of this._states.values()) {
-      if (isActorValid(state.surfaceActor))
-        state.surfaceActor.opacity = Math.round(this._getContentOpacity(state.profile) * 255);
-    }
+    for (const state of this._states.values())
+      this._applySurfaceOpacity(state);
+  }
+
+  _isGlassOff(state: WindowState): boolean {
+    return !this._glassOnMaximized && state.maximized;
+  }
+
+  // Without glass behind it, a translucent window would show the desktop through.
+  _applySurfaceOpacity(state: WindowState): void {
+    if (!isActorValid(state.surfaceActor)) return;
+    state.surfaceActor.opacity = this._isGlassOff(state)
+      ? state.originalOpacity
+      : Math.round(this._getContentOpacity(state.profile) * 255);
+  }
+
+  _applyCornerRadius(state: WindowState): void {
+    const square = !this._cornerOnMaximized && state.maximized;
+    state.glass.setCornerRadius(square ? 0 : this._settings.get_double(this._profileKey(state.profile, 'corner-radius')));
   }
 
   /** Appearance key in a profile's namespace, e.g. `desktop-menu-tint-color`. */
@@ -404,9 +418,6 @@ export class ApplicationManager {
     if (!surfaceActor || !windowActor.get_parent())
       return;
 
-    const originalOpacity = surfaceActor.opacity;
-    surfaceActor.opacity = Math.round(this._getContentOpacity(profile) * 255);
-
     // Inside the window actor and below its surface: it moves, scales and
     // fades with the window, and it reads the stage after everything below
     // the window and before the window itself.
@@ -429,22 +440,20 @@ export class ApplicationManager {
     glass.setShadowMaxRadius(Math.max(0, this._glassMargin - SHADOW_MARGIN_HEADROOM));
     windowActor.insert_child_below(glass, surfaceActor);
 
-    let maximized = false;
     const metaWin = windowActor.get_meta_window();
-    if (metaWin) {
-      maximized = metaWin.maximized_horizontally || metaWin.maximized_vertically;
-    }
-
     const state: WindowState = {
       profile,
       windowActor,
       surfaceActor,
-      originalOpacity,
+      originalOpacity: surfaceActor.opacity,
       glass,
       signals: [],
-      maximized,
+      maximized: !!metaWin && (metaWin.maximized_horizontally || metaWin.maximized_vertically),
     };
     this._states.set(windowActor, state);
+    // A window that opens maximized does not notify about it after its first frame.
+    this._applyCornerRadius(state);
+    this._applySurfaceOpacity(state);
 
     state.signals.push({
       obj: windowActor,
@@ -519,18 +528,9 @@ export class ApplicationManager {
 
       state.maximized = metaWin.maximized_horizontally || metaWin.maximized_vertically;
 
-      const shouldHideCorner = !this._cornerOnMaximized && state.maximized;
-      const shouldHideGlass = !this._glassOnMaximized && state.maximized;
-
-      state.glass.setCornerRadius(shouldHideCorner ? 0 : this._settings.get_double('application-corner-radius'));
-
-      if (isActorValid(state.surfaceActor)) {
-        state.surfaceActor.opacity = shouldHideGlass
-          ? state.originalOpacity
-          : Math.round(this._getContentOpacity(state.profile) * 255);
-
-        this._hideGlass(state);
-      }
+      this._applyCornerRadius(state);
+      this._applySurfaceOpacity(state);
+      this._hideGlass(state);
     };
     if (!state) {
       for (const state of this._states.values())
@@ -588,8 +588,7 @@ export class ApplicationManager {
       return false;
     }
 
-    const shouldHideGlass = !this._glassOnMaximized && state.maximized;
-    if (shouldHideGlass) {
+    if (this._isGlassOff(state)) {
       this._hideGlass(state);
       return false;
     }
@@ -659,7 +658,6 @@ export class ApplicationManager {
         reportFrameLoopError('ApplicationManager', e);
       }
     }
-
   }
 
   private _syncFrameState(state: WindowState): void {
