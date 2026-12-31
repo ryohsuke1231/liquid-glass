@@ -79,7 +79,7 @@ test('cleanup disconnects the frame observer and every display handler', () => {
   assert.equal(display.handlers.size, 0);
 });
 
-function windowFixture() {
+function windowFixture(values = {}) {
   const { loadModule } = require('./helpers/load-module.cjs');
   const handlers = () => ({
     handlers: new Map(), next: 1,
@@ -106,6 +106,7 @@ function windowFixture() {
     'setBrightness', 'setContrast', 'setSaturation', 'setIsDock', 'setSurfaceLightEnabled',
     'setCornerSmoothingEnabled', 'setShadowMaxRadius'])
     Glass.prototype[name] = function () {};
+  Glass.prototype.setCornerRadius = function (radius) { this.cornerRadius = radius; };
   const workspace = {};
   const frame = { x: 130, y: 90, width: 800, height: 600 };
   const buffer = { x: 100, y: 60, width: 860, height: 660 };
@@ -113,7 +114,7 @@ function windowFixture() {
     get_frame_rect: () => ({ ...frame }), get_buffer_rect: () => ({ ...buffer }),
     get_workspace: () => workspace, get_title: () => 'test', get_window_type: () => 0,
     is_override_redirect: () => false, get_transient_for: () => null, get_wm_class: () => 'test',
-    minimized: false,
+    minimized: false, maximized_horizontally: false, maximized_vertically: false,
   });
   const surface = { opacity: 255 };
   const windowActor = Object.assign(handlers(), {
@@ -124,8 +125,8 @@ function windowFixture() {
     insert_child_below(child) { this.glass = child; },
   });
   const settings = {
-    get_boolean: key => key === 'enable-application-glass' || key === 'application-glass-all-windows',
-    get_strv: () => [], get_double: key => key === 'shadow-radius' ? 50 : key === 'shadow-intensity' ? 0.2 : 0.85,
+    get_boolean: key => values[key] ?? (key === 'enable-application-glass' || key === 'application-glass-all-windows'),
+    get_strv: () => [], get_double: key => values[key] ?? (key === 'shadow-radius' ? 50 : key === 'shadow-intensity' ? 0.2 : 0.85),
     get_int: () => 10, get_string: () => '#ffffff', connect: () => 1, disconnect() {},
   };
   const writes = loadModule(path.join(__dirname,
@@ -201,6 +202,51 @@ test('a window on another workspace hides its glass, and cleanup restores the su
   assert.equal(glasses[0].destroyed, true);
   assert.equal(windowActor.handlers.size, 0);
   assert.equal(metaWindow.handlers.size, 0);
+});
+
+test('a window that opens maximized gets no glass, opacity or corners until it is restored', () => {
+  const { manager, glasses, windowActor, metaWindow, surface } = windowFixture({
+    'application-corner-radius': 24, 'application-glass-on-maximized': false,
+  });
+  metaWindow.maximized_horizontally = metaWindow.maximized_vertically = true;
+  manager._bindSettings();
+  manager._setupWindow(windowActor);
+  const state = manager._states.get(windowActor);
+  manager._syncState(state);
+  assert.equal(surface.opacity, 255);
+  assert.equal(glasses[0].visible, false);
+  assert.equal(glasses[0].cornerRadius, 0);
+  manager._updateWindowOpacities();
+  assert.equal(surface.opacity, 255, 'a changed content opacity leaves it opaque');
+
+  metaWindow.maximized_horizontally = metaWindow.maximized_vertically = false;
+  manager._updateMaximized(state);
+  manager._syncState(state);
+  assert.equal(surface.opacity, Math.round(0.85 * 255));
+  assert.equal(glasses[0].visible, true);
+  assert.equal(glasses[0].cornerRadius, 24);
+});
+
+test('a window that opens maximized keeps its glass when maximized windows have glass', () => {
+  const { manager, glasses, windowActor, metaWindow, surface } = windowFixture({
+    'application-glass-on-maximized': true,
+  });
+  metaWindow.maximized_horizontally = metaWindow.maximized_vertically = true;
+  manager._bindSettings();
+  manager._setupWindow(windowActor);
+  manager._syncState(manager._states.get(windowActor));
+  assert.equal(surface.opacity, Math.round(0.85 * 255));
+  assert.equal(glasses[0].visible, true);
+});
+
+test('the desktop menu keeps its own corner radius when settings change', () => {
+  const { manager, glasses, windowActor } = windowFixture({
+    'application-corner-radius': 24, 'desktop-menu-corner-radius': 12,
+  });
+  manager._profileForWindow = () => 'desktop-menu';
+  manager._setupWindow(windowActor);
+  manager._updateEffectParams();
+  assert.equal(glasses[0].cornerRadius, 12);
 });
 
 test('a window that moved this frame is not rescued as stranded, one that stayed put is', () => {

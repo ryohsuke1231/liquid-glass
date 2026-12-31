@@ -39,7 +39,9 @@
 //              settle, the stage idle once a menu has opened; wsmove, a
 //              window moved to another workspace by keyboard and in the overview; bmsparts, Blur my Shell's blur
 //              turned on part by part (LG_DRV_BMS_PARTS, LG_DRV_BMS_TOPBAR for the top bar glass first;
-//              LG_DRV_TRACE_STYLE logs the top bar's inline styles here and in bms); dockdrag, the first favorite dragged past the second
+//              LG_DRV_TRACE_STYLE logs the top bar's inline styles here and in bms); bmsreenable, Liquid Glass
+//              turned on while Blur my Shell runs (see _bmsReenable()); maximized, a window that opens maximized with
+//              the glass on maximized windows off (see _maximizedOpen()); dockdrag, the first favorite dragged past the second
 //              with the glass on, with each part that draws on the dock's icons, and off (LG_FAVORITES with three
 //              apps); resume, the screens blanked and the monitors configured
 //              again five times, as on resume, with the paint time and the glasses compared;
@@ -3529,6 +3531,44 @@ export default class LgDriver extends Extension {
     this._dockBarButtons = before;
   }
 
+  // Liquid Glass turned on in a session where Blur my Shell already blurs, with each top bar style of
+  // $LG_DRV_BMS_TOPBAR (default: all), then the menus and the overview, which resets the panel's inline style. A hang
+  // leaves the log at "turning on". The last second counts what the shell still does once all is quiet.
+  async _bmsReenable(settings) {
+    let writes = 0;
+    const id = Main.panel.connect('notify::style', () => writes++);
+    for (const style of (GLib.getenv('LG_DRV_BMS_TOPBAR') ?? 'off,pill,islands,center').split(',')) {
+      // The shell disables it later than this call returns; the style must not reach it before that.
+      Main.extensionManager.disableExtension(LG_UUID);
+      for (let i = 0; i < 40 && lg(); i++)
+        await sleep(100);
+      await sleep(500);
+      settings.set_string('top-bar-style', style);
+      log(`bmsreenable: turning on with top bar ${style}, Blur my Shell ${global.blur_my_shell ? 'running' : 'not running'}`);
+      Main.extensionManager.enableExtension(LG_UUID);
+      await sleep(1500);
+      for (const name of ['quickSettings', 'dateMenu']) {
+        const menu = Main.panel.statusArea[name].menu;
+        menu.open(true);
+        await sleep(700);
+        menu.close(true);
+        await sleep(500);
+      }
+      Main.overview.show();
+      await sleep(1000);
+      Main.overview.hide();
+      await sleep(1500);
+      const before = writes;
+      await sleep(1000);
+      const late = writes - before;
+      const radii = (Main.panel.get_style() ?? '').split('border-radius').length - 1;
+      const ok = !!lg() && late === 0 && radii <= 1;
+      log(`bmsreenable: top bar ${style} running=${!!lg()} style writes=${writes} in the last second=${late} ` +
+        `style=${JSON.stringify(Main.panel.get_style())} ${ok ? 'OK' : 'NG'}`);
+    }
+    Main.panel.disconnect(id);
+  }
+
   // The menu of GNOME's Places Status Indicator (run-glass.sh with LG_EXTRA_EXTENSIONS set to the path of a
   // places-menu@gnome-shell-extensions.gcampax.github.com folder): it is found among the extra top bar menus and
   // opens with glass.
@@ -3872,6 +3912,45 @@ export default class LgDriver extends Extension {
     log(`dockhover away: previews=${previews().length} name visible=${label.visible} ${left ? 'OK' : 'NG'}`);
     app?.win.delete(global.get_current_time());
     await sleep(1000);
+  }
+
+  // A window that opens maximized is opaque and without glass from the start, and
+  // gets both once it is restored. Then the same with the extension's setting on.
+  async _maximizedOpen(settings, m) {
+    settings.set_boolean('enable-application-glass', true);
+    settings.set_boolean('application-glass-all-windows', true);
+    settings.set_double('application-content-opacity', 0.7);
+    for (const glassOn of [false, true]) {
+      settings.set_boolean('application-glass-on-maximized', glassOn);
+      await sleep(500);
+      const app = await this._spawn(['env', 'LG_TICKER_MAXIMIZED=1', 'gjs', '-m', `${this.path}/ticker-app.js`], 'lgdrv-ticker');
+      if (!app) {
+        log('maximized: no window NG');
+        return;
+      }
+      await sleep(1500);
+      const check = (step, wantMaximized, wantGlass) => {
+        const glass = this._windowGlass(app.actor);
+        const surface = app.actor.get_children().find(c => c !== glass);
+        const maximized = app.win.maximized_horizontally && app.win.maximized_vertically;
+        const ok = maximized === wantMaximized && !!glass && glass.visible === wantGlass &&
+          surface.opacity === (wantGlass ? Math.round(0.7 * 255) : 255);
+        log(`maximized setting=${glassOn} ${step}: maximized=${maximized} glass=${glass?.visible} ` +
+          `opacity=${surface.opacity} ${ok ? 'OK' : 'NG'}`);
+      };
+      check('opened', true, glassOn);
+      await shot(`maximized-${glassOn ? 'on' : 'off'}-opened`, [m.x, m.y, m.width, m.height]);
+      if (SHELL_MAJOR >= 49) app.win.unmaximize();
+      else app.win.unmaximize(Meta.MaximizeFlags.BOTH);
+      await sleep(1000);
+      check('restored', false, true);
+      if (SHELL_MAJOR >= 49) app.win.maximize();
+      else app.win.maximize(Meta.MaximizeFlags.BOTH);
+      await sleep(1000);
+      check('maximized again', true, glassOn);
+      app.win.delete(global.get_current_time());
+      await sleep(1000);
+    }
   }
 
   async _featuresScenario() {
@@ -5009,6 +5088,10 @@ export default class LgDriver extends Extension {
         log(`bmsparts: ${p} on, frames so far ${this._frames}`);
       }
     }
+    if (parts.includes('maximized'))
+      await this._maximizedOpen(settings, m);
+    if (parts.includes('bmsreenable'))
+      await this._bmsReenable(settings);
     if (parts.includes('places'))
       await this._places(m);
     if (parts.includes('wsmove'))

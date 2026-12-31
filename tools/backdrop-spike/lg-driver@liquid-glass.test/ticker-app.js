@@ -16,6 +16,7 @@ app.connect('activate', () => {
         label.label = `${n++}`;
         return GLib.SOURCE_CONTINUE;
     });
+    if (GLib.getenv('LG_TICKER_MAXIMIZED')) win.maximize();
     win.present();
 });
 app.run([]);
