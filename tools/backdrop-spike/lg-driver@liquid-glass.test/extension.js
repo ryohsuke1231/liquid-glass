@@ -40,7 +40,8 @@
 //              window moved to another workspace by keyboard and in the overview; bmsparts, Blur my Shell's blur
 //              turned on part by part (LG_DRV_BMS_PARTS, LG_DRV_BMS_TOPBAR for the top bar glass first;
 //              LG_DRV_TRACE_STYLE logs the top bar's inline styles here and in bms); bmsreenable, Liquid Glass
-//              turned on while Blur my Shell runs (see _bmsReenable()); maximized, a window that opens maximized with
+//              turned on while Blur my Shell runs (see _bmsReenable()); bmslook, its blur
+//              under the glass with the override off and on (see _bmsLook()); maximized, a window that opens maximized with
 //              the glass on maximized windows off (see _maximizedOpen()); dockdrag, the first favorite dragged past the second
 //              with the glass on, with each part that draws on the dock's icons, and off (LG_FAVORITES with three
 //              apps); resume, the screens blanked and the monitors configured
@@ -3569,6 +3570,28 @@ export default class LgDriver extends Extension {
     Main.panel.disconnect(id);
   }
 
+  // Blur my Shell's blur under the top bar, the menus and the dock, with blur-my-shell-override off and then on.
+  async _bmsLook(settings, m) {
+    const full = [m.x, m.y, m.width, m.height];
+    settings.set_string('top-bar-style', 'islands');
+    for (const on of [false, true]) {
+      settings.set_boolean('blur-my-shell-override', on);
+      await sleep(2000);
+      const tag = on ? 'on' : 'off';
+      log(`bmslook override ${tag}: overridden=${settings.get_strv('blur-my-shell-overridden')} ` +
+        `panel style=${JSON.stringify(Main.panel.get_style())}`);
+      await shot(`bmslook-${tag}-desktop`, full);
+      for (const name of ['quickSettings', 'dateMenu']) {
+        const menu = Main.panel.statusArea[name].menu;
+        menu.open(true);
+        await sleep(2000);
+        await shot(`bmslook-${tag}-${name}`, full);
+        menu.close(true);
+        await sleep(1000);
+      }
+    }
+  }
+
   // The menu of GNOME's Places Status Indicator (run-glass.sh with LG_EXTRA_EXTENSIONS set to the path of a
   // places-menu@gnome-shell-extensions.gcampax.github.com folder): it is found among the extra top bar menus and
   // opens with glass.
@@ -5092,6 +5115,8 @@ export default class LgDriver extends Extension {
       await this._maximizedOpen(settings, m);
     if (parts.includes('bmsreenable'))
       await this._bmsReenable(settings);
+    if (parts.includes('bmslook'))
+      await this._bmsLook(settings, m);
     if (parts.includes('places'))
       await this._places(m);
     if (parts.includes('wsmove'))
