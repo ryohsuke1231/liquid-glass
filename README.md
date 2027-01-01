@@ -75,6 +75,15 @@ cp -r liquid-glass/liquid-glass@thinkingcoding1231.gmail.com ~/.local/share/gnom
    - **X11**: Press `Alt` + `F2`, type `r`, and hit `Enter`.
 5. Enable **Liquid Glass** in the "Extensions" app or Extension Manager.
 
+### If you use Blur my Shell
+[Blur my Shell](https://github.com/aunetx/blur-my-shell) blurs the same menus, top bar and dock that Liquid Glass puts glass on. With both, menus get a dark box inside the glass and the top bar's pills can disappear. Turn on **Rendering → Compatibility → Override Blur my Shell** in the Liquid Glass preferences, or run:
+
+```bash
+dconf write /org/gnome/shell/extensions/liquid-glass/blur-my-shell-override true
+```
+
+It turns Blur my Shell's blur off only where there is glass ([details](docs/features.md#using-it-with-blur-my-shell)).
+
 
 ## Features
 
@@ -87,9 +96,7 @@ Glass can be turned on and off for each surface on the **Effects** page; the **A
 - **Quick Settings** — one sheet behind the whole menu, or each toggle as its own piece of glass.
 - **Notifications and OSDs** — with text that changes color to stay readable on what is behind it.
 - **Application windows** — glass behind the windows of chosen applications, or of all but excluded ones.
-- **Desktop** — a glass clock, weather, calendar and media widgets, a launcher, and glass that follows the sky. Off by default.
-
-Using [Blur my Shell](https://github.com/aunetx/blur-my-shell)? Its popup blur shows through the glass: turn off **Popups** in it, or let **Rendering → Compatibility → Override Blur my Shell** turn its blur off where there is glass ([details](docs/features.md#using-it-with-blur-my-shell)).
+- **Desktop** — a glass clock, weather, calendar and media widgets, a launcher, and glass that follows the sky. The clock and the launcher are on by default.
 
 
 ## The WebGL/Three.js Prototype (The Lab)

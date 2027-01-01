@@ -71,13 +71,13 @@ Each of these is off by default, and is set in the top bar or dock surface of th
 
 ### Using it with Blur my Shell
 
-Recent versions of [Blur my Shell](https://github.com/aunetx/blur-my-shell) (74) blur popup menus, notifications and OSDs by default. Its blur shows through the glass, so turn off **Popups** in Blur my Shell; while it blurs popups that have glass, the extension notes it in its log when Logging is on. Turning off Popups leaves Blur my Shell's other effects on. While Blur my Shell blurs the top bar, the dock or application windows where Liquid Glass draws glass, the Liquid Glass preferences show a warning at the top of the Appearance page with a button that goes to the override below.
+Recent versions of [Blur my Shell](https://github.com/aunetx/blur-my-shell) (74) blur popup menus, notifications and OSDs by default. Its blur shows through the glass as a darker box inside the menu, so turn off **Popups** in Blur my Shell; while it blurs popups that have glass, the extension notes it in its log when Logging is on. Turning off Popups leaves Blur my Shell's other effects on. While Blur my Shell blurs the top bar, the dock or application windows where Liquid Glass draws glass, the Liquid Glass preferences show a warning at the top of the Appearance page with a button that goes to the override below.
 
 Or let Liquid Glass do it: **Override Blur my Shell** (Rendering → Compatibility, shown while Blur my Shell is installed) turns Blur my Shell's blur off for the parts that also have glass, for as long as Liquid Glass runs. The parts are chosen below the switch: **menus and popups** (Blur my Shell blurs dialogs and switchers with the same setting), **top bar**, **dock** (on by default) and **application windows** (off by default, as it turns off all of Blur my Shell's window blur). A part gets its blur back when it loses its glass, when the override is turned off and when Liquid Glass is turned off (not when the screen locks). Blur my Shell's own settings are what change, so its preferences show them off meanwhile; turning one back on there while it is overridden is undone.
 
 ## On the Desktop
 
-The **Desktop** page of the preferences adds glass that is not part of GNOME's own interface. All three are off by default.
+The **Desktop** page of the preferences adds glass that is not part of GNOME's own interface. The clock and the launcher are on by default, the widgets are off.
 
 ### Glass Clock
 
